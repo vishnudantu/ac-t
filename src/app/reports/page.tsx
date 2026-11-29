@@ -26,7 +26,7 @@ interface ReportData {
 
 export default function ReportsPage() {
   const { user, loading: sessionLoading } = useSession()
-  const [view, setView] = React.useState<DetailView | "">("")
+  const [view, setView] = React.useState<DetailView | "">("lookup")
   const [category, setCategory] = React.useState("")
   const allocationView = view === "lookup" || view === "allocations"
   const [draftSearch, setDraftSearch] = React.useState("")

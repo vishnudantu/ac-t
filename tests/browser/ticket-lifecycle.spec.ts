@@ -274,6 +274,7 @@ test('revises a complimentary request to purchase before approving 25 eligible t
 
   await page.goto('/reports')
   await page.getByRole('combobox', { name: 'Match', exact: true }).selectOption(fixture.match.id)
+  await page.getByLabel('Report', { exact: true }).selectOption({ label: 'Category fulfilment' })
   const reportRow = page.getByRole('row').filter({ has: page.getByRole('cell', { name: 'Suite-5', exact: true }) })
   await expect(reportRow.getByRole('cell')).toHaveText(['Suite-5', '25', '25', '25', '0', '0'])
   await expect(page.getByText('0 of 10 tickets', { exact: true })).toBeVisible()
@@ -477,7 +478,7 @@ test('allocation lookup searches suite, box and requester and exports the filter
   const boxRequest = await submitRequest(page, second)
   await approve(page, boxRequest)
   await page.goto('/reports')
-  await page.getByLabel('Report', { exact: true }).selectOption('lookup')
+  await expect(page.getByLabel('Report', { exact: true })).toHaveValue('lookup')
   const input = page.getByLabel('Suite, box or requester name')
   const search = async (value: string) => {
     await input.fill(value)
