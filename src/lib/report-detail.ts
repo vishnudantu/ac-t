@@ -2,14 +2,44 @@ import { purposeAllocations, purposeBalances } from '@/lib/purpose-balances'
 import type { Prisma } from '@prisma/client'
 import { inventoryPurposeTotals } from './inventory-purpose'
 
-export const detailViews = ['pools', 'allocations', 'issuances'] as const
+export const detailViews = ['pools', 'allocations', 'issuances', 'lookup'] as const
 export type DetailView = typeof detailViews[number]
 export interface DetailTable {
   headers: string[]
   rows: (string | number | null)[][]
 }
 
-export async function readReportDetail(tx: Prisma.TransactionClient, view: DetailView, matchId?: string): Promise<DetailTable> {
+export async function readReportDetail(tx: Prisma.TransactionClient, view: DetailView, matchId?: string, search = ''): Promise<DetailTable> {
+  if (view === 'lookup') {
+    const term = { contains: search.trim().replace(/[\\%_]/g, '\\$&'), mode: 'insensitive' as const }
+    const items = await tx.allocationItem.findMany({
+      where: {
+        allocation: { matchId, status: { in: ['CONFIRMED', 'LOCKED'] } },
+        status: { in: ['CONFIRMED', 'ISSUED'] },
+        OR: search.trim() ? [
+          { standName: term }, { blockName: term }, { ticketCategory: { displayName: term } },
+          { allocation: { request: { requester: { fullName: term } } } },
+        ] : undefined,
+      },
+      select: {
+        allocation: { select: { match: { select: { title: true } }, request: { select: {
+          requestNumber: true, requester: { select: { fullName: true } },
+        } } } },
+        ticketCategory: { select: { displayName: true } }, standName: true, blockName: true, quantity: true,
+        issuances: { where: { status: 'ISSUED' }, select: { quantity: true } },
+      },
+      orderBy: [{ standName: 'asc' }, { id: 'asc' }],
+    })
+    return {
+      headers: ['Requester', 'Match', 'Request', 'Category', 'Stand', 'Block', 'Allocated', 'Issued', 'Remaining to issue'],
+      rows: items.map(item => {
+        const issued = item.issuances.reduce((sum, issuance) => sum + issuance.quantity, 0)
+        const { match, request } = item.allocation
+        return [request.requester.fullName, match.title, request.requestNumber, item.ticketCategory.displayName,
+          item.standName, item.blockName, item.quantity, issued, item.quantity - issued]
+      }),
+    }
+  }
   if (view === 'pools') {
     const pools = await tx.inventoryPool.findMany({
       where: { matchId }, include: { allocations: purposeAllocations, match: { select: { title: true } }, ticketCategory: { select: { displayName: true } } },

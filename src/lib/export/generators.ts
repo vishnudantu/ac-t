@@ -153,7 +153,7 @@ export async function buildDataset(tx: Transaction, type: ExportType, matchId?: 
     case 'AUDIT': return audit(tx, matchId, filters)
     case 'REPORTS': {
       const view = detailViews.find(value => value === filters.view)
-      return view ? readReportDetail(tx, view, matchId) : reports(tx, matchId)
+      return view ? readReportDetail(tx, view, matchId, textFilter(filters, 'search')) : reports(tx, matchId)
     }
   }
 }
