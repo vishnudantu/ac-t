@@ -7,13 +7,13 @@ import { purchaseIssueValue } from '@/lib/issued-value'
 import { detailViews, readReportDetail } from '@/lib/report-detail'
 import { z } from 'zod'
 
-const querySchema = z.object({ search: z.string().trim().max(200).optional(), view: z.enum(detailViews).optional(), matchId: z.string().trim().min(1).optional() }).strict()
+const querySchema = z.object({ category: z.string().min(1).optional(), search: z.string().trim().max(200).optional(), view: z.enum(detailViews).optional(), matchId: z.string().trim().min(1).optional() }).strict()
 
 export const GET = withApiHandler(async (request: NextRequest, session) => {
   if (!hasPermission(session.permissions, 'reports:read')) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
-  const { matchId, view, search } = querySchema.parse(Object.fromEntries(request.nextUrl.searchParams))
+  const { matchId, view, search, category } = querySchema.parse(Object.fromEntries(request.nextUrl.searchParams))
   return prisma.$transaction(async tx => {
-    const detail = view ? await readReportDetail(tx, view, matchId, search) : undefined
+    const detail = view ? await readReportDetail(tx, view, matchId, search, category) : undefined
     const where = matchId ? { matchId } : {}
     const [requests, matches, inventory, quotas, allocations, issuances] = await Promise.all([
       tx.request.aggregate({ where, _count: { _all: true }, _sum: { totalRequested: true, totalApproved: true, totalAllocated: true, totalIssued: true, totalDelivered: true } }),

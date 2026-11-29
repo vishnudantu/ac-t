@@ -4,6 +4,7 @@ import type { SessionPayload } from '../src/lib/auth-core'
 const prismaMock = {
   exportJob: { create: jest.fn(), findMany: jest.fn(), count: jest.fn() },
   request: { findMany: jest.fn(), aggregate: jest.fn() },
+  allocationItem: { findMany: jest.fn() },
   allocation: { findMany: jest.fn() },
   inventoryPool: { findMany: jest.fn(), aggregate: jest.fn() },
   quotaPool: { findMany: jest.fn(), aggregate: jest.fn() },
@@ -65,6 +66,24 @@ describe('bulk exports', () => {
     const text = Buffer.from(bytes).toString('utf8')
     expect(text).toContain('"\'=cmd()"')
     expect(text).toContain('"\'+danger"')
+  })
+
+  it.each(['allocations', 'lookup'])('exports the selected category and requester for %s', async view => {
+    prismaMock.allocationItem.findMany.mockResolvedValue([{
+      allocation: { allocationNumber: 'AUTO-internal', match: { title: 'Test match' },
+        request: { requestNumber: 'REQ-1', requester: { fullName: 'Test requester' } } },
+      ticketCategory: { displayName: 'ACA Lounge' }, standName: 'ACA Lounge', blockName: 'North',
+      status: 'CONFIRMED', quantity: 5, issuances: [], isFromQuota: false,
+    }])
+    const response = await createExport(exportRequest('REPORTS', { view, category: 'ACA Lounge' }))
+    expect(response.status).toBe(200)
+    expect(prismaMock.allocationItem.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ ticketCategory: { displayName: 'ACA Lounge' } }),
+    }))
+    const csv = await response.text()
+    expect(csv).toContain('Allocated to')
+    expect(csv).toContain('Test requester')
+    expect(csv).not.toContain('AUTO-internal')
   })
 
   it('applies audit action and search filters', async () => {

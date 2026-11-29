@@ -9,11 +9,12 @@ export interface DetailTable {
   rows: (string | number | null)[][]
 }
 
-export async function readReportDetail(tx: Prisma.TransactionClient, view: DetailView, matchId?: string, search = ''): Promise<DetailTable> {
+export async function readReportDetail(tx: Prisma.TransactionClient, view: DetailView, matchId?: string, search = '', category?: string): Promise<DetailTable> {
   if (view === 'lookup') {
     const term = { contains: search.trim().replace(/[\\%_]/g, '\\$&'), mode: 'insensitive' as const }
     const items = await tx.allocationItem.findMany({
       where: {
+        ticketCategory: { displayName: category },
         allocation: { matchId, status: { in: ['CONFIRMED', 'LOCKED'] } },
         status: { in: ['CONFIRMED', 'ISSUED'] },
         OR: search.trim() ? [
@@ -31,7 +32,7 @@ export async function readReportDetail(tx: Prisma.TransactionClient, view: Detai
       orderBy: [{ standName: 'asc' }, { id: 'asc' }],
     })
     return {
-      headers: ['Requester', 'Match', 'Request', 'Category', 'Stand', 'Block', 'Allocated', 'Issued', 'Remaining to issue'],
+      headers: ['Allocated to', 'Match', 'Request', 'Category', 'Stand', 'Block', 'Allocated', 'Issued', 'Remaining to issue'],
       rows: items.map(item => {
         const issued = item.issuances.reduce((sum, issuance) => sum + issuance.quantity, 0)
         const { match, request } = item.allocation
@@ -59,13 +60,13 @@ export async function readReportDetail(tx: Prisma.TransactionClient, view: Detai
   }
   if (view === 'allocations') {
     const items = await tx.allocationItem.findMany({
-      where: { allocation: { matchId } }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
-      include: { allocation: { select: { allocationNumber: true, match: { select: { title: true } }, request: { select: { requestNumber: true } } } },
+      where: { allocation: { matchId }, ticketCategory: { displayName: category } }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+      include: { allocation: { select: { match: { select: { title: true } }, request: { select: { requestNumber: true, requester: { select: { fullName: true } } } } } },
         ticketCategory: { select: { displayName: true } }, issuances: { select: { quantity: true } } },
     })
     return {
-      headers: ['Match', 'Request', 'Allocation', 'Category', 'Stand', 'Block', 'Item status', 'Allocation quantity', 'Recorded issuance quantity', 'From quota'],
-      rows: items.map(i => [i.allocation.match.title, i.allocation.request.requestNumber, i.allocation.allocationNumber,
+      headers: ['Allocated to', 'Match', 'Request', 'Category', 'Stand', 'Block', 'Item status', 'Allocation quantity', 'Recorded issuance quantity', 'From quota'],
+      rows: items.map(i => [i.allocation.request.requester.fullName, i.allocation.match.title, i.allocation.request.requestNumber,
         i.ticketCategory.displayName, i.standName, i.blockName, i.status, i.quantity,
         i.issuances.reduce((sum, issuance) => sum + issuance.quantity, 0), i.isFromQuota ? 'Yes' : 'No']),
     }
