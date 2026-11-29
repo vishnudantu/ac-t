@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test, type Page } from '@playwright/test'
 import { PrismaClient } from '@prisma/client'
+import { Workbook } from 'exceljs'
 import bcrypt from 'bcryptjs'
 
 const prisma = new PrismaClient()
@@ -12,7 +13,7 @@ test.beforeAll(async () => {
   const permissions = [
     'matches:read', 'requests:read', 'requests:write', 'approvals:read', 'approvals:decide',
     'allocations:read', 'allocations:confirm', 'distribution:read', 'distribution:issue',
-    'inventory:read', 'quotas:read', 'quotas:write', 'reports:read', 'users:read', 'users:write', 'users:assign_roles',
+    'inventory:read', 'quotas:read', 'quotas:write', 'reports:read', 'reports:export', 'users:read', 'users:write', 'users:assign_roles',
   ]
   const role = await prisma.role.upsert({ where: { name: 'BROWSER_TESTER' }, update: {}, create: {
     name: 'BROWSER_TESTER', displayName: 'Browser tester',
@@ -462,4 +463,47 @@ test('ACA Admin Obligations saves a valid edit and explains an over-capacity edi
   await page.reload()
   await edit.click()
   await expect(quantity).toHaveValue('34')
+})
+
+test('allocation lookup searches suite, box and requester and exports the filtered workbook', async ({ page }) => {
+  test.setTimeout(240_000)
+  const first = await createFixture()
+  const second = await createFixture()
+  await prisma.inventoryPool.update({ where: { id: second.pool.id }, data: { standName: 'Hospitality Box 9' } })
+  const request = await submitRequest(page, first)
+  await approve(page, request)
+  const boxRequest = await submitRequest(page, second)
+  await approve(page, boxRequest)
+  await page.goto('/reports')
+  await page.getByLabel('Report', { exact: true }).selectOption('lookup')
+  const input = page.getByLabel('Suite, box or requester name')
+  const search = async (value: string) => {
+    await input.fill(value)
+    await page.getByRole('button', { name: 'Search', exact: true }).last().click()
+  }
+  await search('suite-5')
+  await expect(page.getByRole('row').filter({ hasText: request.requestNumber })).toBeVisible()
+  await search('BOX 9')
+  const row = page.getByRole('row').filter({ hasText: boxRequest.requestNumber })
+  await expect(row).toContainText(second.requester.fullName)
+  await expect(page.getByRole('row').filter({ hasText: request.requestNumber })).toHaveCount(0)
+  await search(first.requester.fullName.toUpperCase())
+  const expected = page.getByRole('row').filter({ hasText: request.requestNumber })
+  await expect(expected.getByRole('cell').first()).toHaveText(first.requester.fullName)
+  await expect(row).toHaveCount(0)
+  const cells = await expected.getByRole('cell').allTextContents()
+  const downloaded = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'Export Excel' }).click()
+  const download = await downloaded
+  expect(download.suggestedFilename()).toMatch(/\.xlsx$/)
+  const workbook = new Workbook()
+  await workbook.xlsx.readFile((await download.path())!)
+  const sheet = workbook.worksheets[0]
+  expect(sheet.rowCount).toBe(2)
+  expect(sheet.getRow(2).getCell(1).value).toBe(first.requester.fullName)
+  expect(sheet.getRow(2).getCell(3).value).toBe(request.requestNumber)
+  expect(cells.slice(-3)).toEqual(['5', '0', '5'])
+  expect([7, 8, 9].map(column => sheet.getRow(2).getCell(column).value)).toEqual([5, 0, 5])
+  await page.getByLabel('Match', { exact: true }).selectOption(second.match.id)
+  await expect(page.getByText('No active allocations match your search.')).toBeVisible()
 })
