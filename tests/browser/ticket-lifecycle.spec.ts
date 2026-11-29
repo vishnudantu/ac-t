@@ -165,7 +165,9 @@ test('partial issuance leaves available stock and quota unchanged', async ({ pag
   await expect(pool.getByRole('cell').nth(15)).toHaveText('3')
   await expect(pool.getByRole('cell').nth(16)).toHaveText('2')
   await view.selectOption('allocations')
-  const allocationRow = page.getByRole('row').filter({ hasText: allocation.allocationNumber })
+  const allocationRow = page.getByRole('row').filter({ hasText: request.requestNumber })
+  await expect(allocationRow.getByRole('cell').first()).toHaveText(fixture.requester.fullName)
+  await expect(allocationRow).not.toContainText('AUTO-')
   await expect(allocationRow.getByRole('cell').nth(7)).toHaveText('5')
   await expect(allocationRow.getByRole('cell').nth(8)).toHaveText('2')
   await view.selectOption('issuances')
@@ -481,6 +483,7 @@ test('allocation lookup searches suite, box and requester and exports the filter
     await input.fill(value)
     await page.getByRole('button', { name: 'Search', exact: true }).last().click()
   }
+  await page.getByLabel('Suite, box, lounge or stand').selectOption('Suite-5')
   await search('suite-5')
   await expect(page.getByRole('row').filter({ hasText: request.requestNumber })).toBeVisible()
   await search('BOX 9')
@@ -506,4 +509,45 @@ test('allocation lookup searches suite, box and requester and exports the filter
   expect([7, 8, 9].map(column => sheet.getRow(2).getCell(column).value)).toEqual([5, 0, 5])
   await page.getByLabel('Match', { exact: true }).selectOption(second.match.id)
   await expect(page.getByText('No active allocations match your search.')).toBeVisible()
+})
+
+test('suite, box and lounge dropdowns show the allocated requester and export matching Excel rows', async ({ page }) => {
+  test.setTimeout(300_000)
+  const cases = []
+  for (const [index, category] of ['Suite-5', 'The Box -1', 'ACA Lounge'].entries()) {
+    const fixture = await createFixture()
+    const quantity = index + 2
+    const request = await submitRequest(page, fixture, quantity)
+    await approve(page, request)
+    await prisma.ticketCategory.update({ where: { id: fixture.category.id }, data: { displayName: category } })
+    cases.push({ category, quantity, matchId: fixture.match.id, requester: fixture.requester.fullName, request: request.requestNumber })
+  }
+
+  await page.goto('/reports')
+  for (const view of ['lookup', 'allocations']) {
+    await page.getByLabel('Report', { exact: true }).selectOption(view)
+    for (const item of cases) {
+      // Other browser scenarios can create Suite-5 allocations. Scope that case to its match.
+      await page.getByLabel('Match', { exact: true }).selectOption(item.category === 'Suite-5' ? item.matchId : '')
+      await page.getByLabel('Suite, box, lounge or stand').selectOption(item.category)
+      const table = page.getByRole('table').filter({ has: page.getByRole('columnheader', { name: 'Allocated to', exact: true }) })
+      const rows = table.locator('tbody tr')
+      await expect(rows).toHaveCount(1)
+      await expect(rows.first().getByRole('cell').first()).toHaveText(item.requester)
+      await expect(rows.first()).toContainText(item.request)
+      await expect(rows.first()).toContainText(item.category)
+      await expect(rows.first()).not.toContainText('AUTO-')
+      const headers = await table.getByRole('columnheader').allTextContents()
+      const cells = await rows.first().getByRole('cell').allTextContents()
+      expect(cells[headers.indexOf(view === 'lookup' ? 'Allocated' : 'Allocation quantity')]).toBe(String(item.quantity))
+      const download = page.waitForEvent('download')
+      await page.getByRole('button', { name: 'Export Excel' }).click()
+      const workbook = new Workbook()
+      await workbook.xlsx.readFile((await (await download).path())!)
+      const sheet = workbook.worksheets[0]
+      expect(sheet.rowCount).toBe(2)
+      expect(headers.map((_, i) => sheet.getRow(1).getCell(i + 1).text)).toEqual(headers)
+      expect(headers.map((_, i) => sheet.getRow(2).getCell(i + 1).text || '—')).toEqual(cells)
+    }
+  }
 })

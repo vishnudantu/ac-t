@@ -27,6 +27,8 @@ interface ReportData {
 export default function ReportsPage() {
   const { user, loading: sessionLoading } = useSession()
   const [view, setView] = React.useState<DetailView | "">("")
+  const [category, setCategory] = React.useState("")
+  const allocationView = view === "lookup" || view === "allocations"
   const [draftSearch, setDraftSearch] = React.useState("")
   const [search, setSearch] = React.useState("")
   const [matchId, setMatchId] = React.useState("")
@@ -45,6 +47,7 @@ export default function ReportsPage() {
     setLoading(true)
     setError("")
     const params = new URLSearchParams()
+    if (allocationView && category) params.set("category", category)
     if (matchId) params.set("matchId", matchId)
     if (view === "lookup" && search) params.set("search", search)
     if (view) params.set("view", view)
@@ -57,13 +60,13 @@ export default function ReportsPage() {
       .catch((cause: unknown) => { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "Unable to load reports") })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
-  }, [view, search, matchId, canRead, sessionLoading, attempt])
+  }, [view, allocationView, category, search, matchId, canRead, sessionLoading, attempt])
 
   async function exportReport(format: "CSV" | "XLSX") {
     setExporting(true)
     setExportError("")
     try {
-      await downloadExport({ type: "REPORTS", format, matchId: matchId || undefined, filters: { view, search: view === "lookup" ? search : undefined } })
+      await downloadExport({ type: "REPORTS", format, matchId: matchId || undefined, filters: { view, category: allocationView && category || undefined, search: view === "lookup" ? search : undefined } })
     } catch (cause: unknown) {
       setExportError(cause instanceof Error ? cause.message : "Unable to export the report")
     } finally {
@@ -86,12 +89,17 @@ export default function ReportsPage() {
     </> : undefined} />
     {exportError && <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{exportError}</p>}
     <div className="hidden print:block"><h1 className="text-xl font-bold">ACA TicketOps — operational report</h1><p className="text-sm">Generated {exportData?.generatedAt} · {exportData?.matchTitle}</p></div>
-    <div className="max-w-sm"><label htmlFor="report-match" className="mb-2 block text-sm font-medium">Match</label><select id="report-match" className={selectClassName} value={matchId} onChange={(event) => setMatchId(event.target.value)}><option value="">All matches</option>{data?.matches.map((match) => <option key={match.id} value={match.id}>{match.title}</option>)}</select></div>
+    <div className="max-w-sm"><label htmlFor="report-match" className="mb-2 block text-sm font-medium">Match</label><select id="report-match" className={selectClassName} value={matchId} onChange={(event) => { setMatchId(event.target.value); setCategory("") }}><option value="">All matches</option>{data?.matches.map((match) => <option key={match.id} value={match.id}>{match.title}</option>)}</select></div>
     <div className="max-w-sm"><label htmlFor="report-view" className="mb-2 block text-sm font-medium">Report</label>
       <select id="report-view" className={selectClassName} value={view} onChange={event => setView(event.target.value as DetailView | "")}>
         <option value="">Category fulfilment</option><option value="pools">Inventory pool detail</option>
         <option value="lookup">Allocation lookup</option><option value="allocations">Allocation detail</option><option value="issuances">Issuance register</option>
       </select></div>
+    {allocationView && <div className="max-w-sm"><label htmlFor="allocation-category" className="mb-2 block text-sm font-medium">Suite, box, lounge or stand</label>
+      <select id="allocation-category" className={selectClassName} value={category} onChange={event => setCategory(event.target.value)}>
+        <option value="">All categories</option>
+        {Array.from(new Set(data?.categories.map(item => item.name))).sort((a, b) => a.localeCompare(b, "en", { numeric: true })).map(name => <option key={name} value={name}>{name}</option>)}
+      </select></div>}
     {view === "lookup" && <form className="max-w-lg space-y-2" onSubmit={event => { event.preventDefault(); setSearch(draftSearch.trim()) }}>
       <label htmlFor="allocation-search" className="text-sm font-medium">Suite, box or requester name</label>
       <div className="flex gap-2"><input id="allocation-search" type="search" maxLength={200} className="min-w-0 flex-1 rounded-md border bg-background px-3" value={draftSearch} onChange={event => setDraftSearch(event.target.value)} />
@@ -110,7 +118,7 @@ export default function ReportsPage() {
             <TableBody>{data.detail.rows.map((row, i) => <TableRow key={i}>{row.map((cell, j) => <TableCell key={j}>{cell ?? "—"}</TableCell>)}</TableRow>)}</TableBody></Table>
           {!data.detail.rows.length && <p>{view === "lookup" ? "No active allocations match your search." : "No records for the selected match."}</p>}
         </CardContent></Card> : <Card className="shadow-none"><CardHeader><CardTitle className="text-lg">Category fulfilment</CardTitle></CardHeader><CardContent className="p-0">
-          {data.categories.length === 0 ? <EmptyState icon={<BarChart3 className="h-10 w-10" />} title="No category data" description="Categories will appear after a match and its inventory are configured." /> : <Table><TableHeader><TableRow><TableHead>Category</TableHead><TableHead className="text-right">Requested</TableHead><TableHead className="text-right">Approved</TableHead><TableHead className="text-right">Allocated</TableHead><TableHead className="text-right">Issued</TableHead><TableHead className="text-right">Available</TableHead></TableRow></TableHeader><TableBody>{data.categories.map((category) => <TableRow key={category.id}><TableCell><Badge variant="secondary">{category.name}</Badge></TableCell><TableCell className="text-right">{formatNumber(category.requested)}</TableCell><TableCell className="text-right">{formatNumber(category.approved)}</TableCell><TableCell className="text-right">{formatNumber(category.allocated)}</TableCell><TableCell className="text-right">{formatNumber(category.issued)}</TableCell><TableCell className="text-right">{formatNumber(category.available)}</TableCell></TableRow>)}</TableBody></Table>}
+          {data.categories.length === 0 ? <EmptyState icon={<BarChart3 className="h-10 w-10" />} title="No category data" description="Categories will appear after a match and its inventory are configured." /> : <Table><TableHeader><TableRow><TableHead>Category</TableHead><TableHead className="text-right">Requested</TableHead><TableHead className="text-right">Approved</TableHead><TableHead className="text-right">Allocated</TableHead><TableHead className="text-right">Issued</TableHead><TableHead className="text-right">Available</TableHead></TableRow></TableHeader><TableBody>{data.categories.map((category) => <TableRow key={category.id}><TableCell><button type="button" className="text-left font-medium text-primary hover:underline" aria-label={`View allocations for ${category.name}`} onClick={() => { setCategory(category.name); setSearch(""); setDraftSearch(""); setView("lookup") }}>{category.name}</button></TableCell><TableCell className="text-right">{formatNumber(category.requested)}</TableCell><TableCell className="text-right">{formatNumber(category.approved)}</TableCell><TableCell className="text-right">{formatNumber(category.allocated)}</TableCell><TableCell className="text-right">{formatNumber(category.issued)}</TableCell><TableCell className="text-right">{formatNumber(category.available)}</TableCell></TableRow>)}</TableBody></Table>}
         </CardContent></Card>}
         {view !== "lookup" && data.summary.purposeBreakdown && Object.keys(data.summary.purposeBreakdown).length > 0 && <Card className="shadow-none"><CardHeader><CardTitle className="text-lg">Issued ticket valuation</CardTitle></CardHeader><CardContent className="p-0"><Table><TableHeader><TableRow><TableHead>Purpose</TableHead><TableHead className="text-right">Pools</TableHead><TableHead className="text-right">Issued</TableHead><TableHead className="text-right">Value (₹)</TableHead></TableRow></TableHeader><TableBody>{Object.entries(data.summary.purposeBreakdown).map(([purpose, bucket]) => <TableRow key={purpose}><TableCell><Badge variant={purpose === 'COMPLIMENTARY' ? 'secondary' : 'default'}>{purpose === 'COMPLIMENTARY' ? 'Complimentary (GST set-off)' : purpose === 'PURCHASE' ? 'Purchase' : purpose === 'MIXED' ? 'Mixed' : 'Unclassified'}</Badge></TableCell><TableCell className="text-right">{formatNumber(bucket.pools)}</TableCell><TableCell className="text-right">{formatNumber(bucket.issued)}</TableCell><TableCell className="text-right font-bold tabular-nums">{bucket.value === null ? 'Undetermined' : formatNumber(bucket.value)}</TableCell></TableRow>)}</TableBody></Table><p className="p-3 text-xs text-muted-foreground">Complimentary set-off uses ₹{data.summary.complimentarySetoffPerTicket ?? 499} per issued ticket. Purchase uses the recorded unit price. A fully issued whole-suite pool counts once. Partial suite issues, missing prices and unresolved purpose are shown as undetermined.</p></CardContent></Card>}
         <p className="text-xs text-muted-foreground">Counts reflect the selected match. CSV and Excel exports are generated from current database values.</p>
