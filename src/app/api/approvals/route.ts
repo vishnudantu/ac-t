@@ -210,7 +210,7 @@ async function reviseRequest(
   for (const item of input.items) {
     await tx.requestItem.update({
       where: { id: item.requestItemId },
-      data: { requestedQuantity: item.requestedQuantity, approvedQuantity: 0 },
+      data: { requestedQuantity: item.requestedQuantity, approvedQuantity: 0, approvedComplimentaryQuantity: null },
     })
   }
   await tx.approvalStep.updateMany({
@@ -232,7 +232,13 @@ async function reviseRequest(
 }
 
 async function approveStep(tx: Transaction, step: ApprovalStep, input: ApprovalInput, session: SessionPayload) {
-  const items = input.items ?? []
+  const previous = new Map(step.request.items.map(item => [item.id, item]))
+  const items = (input.items ?? []).map(decision => {
+    const item = previous.get(decision.requestItemId)
+    if (decision.complimentaryQuantity !== undefined || item?.approvedComplimentaryQuantity == null) return decision
+    const extra = step.request.preferredType === 'PURCHASE' ? 0 : decision.approvedQuantity - item.approvedQuantity
+    return { ...decision, complimentaryQuantity: item.approvedComplimentaryQuantity + extra }
+  })
   const { totalApproved, isPartial } = calculateApprovedTotals(step.request.items, input)
   const nextStep = step.request.approvalSteps
     .filter((candidate) => candidate.stepOrder > step.stepOrder && candidate.status === 'PENDING')
@@ -244,6 +250,7 @@ async function approveStep(tx: Transaction, step: ApprovalStep, input: ApprovalI
   for (const item of items) {
     await tx.requestItem.update({ where: { id: item.requestItemId }, data: {
       approvedQuantity: item.approvedQuantity,
+      ...(item.complimentaryQuantity !== undefined ? { approvedComplimentaryQuantity: item.complimentaryQuantity } : {}),
       ...(allocationId ? { allocatedQuantity: item.approvedQuantity } : {}),
     } })
   }
@@ -262,7 +269,7 @@ async function approveStep(tx: Transaction, step: ApprovalStep, input: ApprovalI
     if (advanced.count !== 1) throw new LifecycleRuleError('Next approval step changed; retry the decision', 409)
   }
   const updatedStep = await tx.approvalStep.findUniqueOrThrow({ where: { id: step.id } })
-  await audit(tx, session.userId, step.request.matchId, step.id, input.action, { status: step.status, requestStatus: step.request.status }, { status: input.action, requestStatus, totalApproved, allocationId })
+  await audit(tx, session.userId, step.request.matchId, step.id, input.action, { status: step.status, requestStatus: step.request.status }, { status: input.action, requestStatus, totalApproved, allocationId, items })
   return { step: updatedStep, requestStatus, totalApproved, allocationId }
 }
 

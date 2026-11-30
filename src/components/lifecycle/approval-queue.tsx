@@ -63,7 +63,7 @@ export function ApprovalQueue({ steps, canDecide, historical, filtered, onClear,
         const request = step.request
         const actionable = canDecide && !historical && ["PENDING", "IN_PROGRESS"].includes(step.status)
         return (
-          <Card key={step.id} className="border-l-2 border-l-primary/60 shadow-none">
+          <Card key={step.id} role="region" aria-label={`${request.requestNumber} · Step ${step.stepOrder}`} className="border-l-2 border-l-primary/60 shadow-none">
             <CardContent className="p-4">
               <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_180px]">
                 <div className="min-w-0 overflow-hidden">

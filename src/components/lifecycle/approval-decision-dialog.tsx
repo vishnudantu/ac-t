@@ -29,11 +29,15 @@ const titles: Record<ApprovalAction, string> = {
   RETURN: "Return for clarification",
 }
 
+type SplitMode = "100% Complimentary" | "Mixed" | "100% Purchase"
+
 type CategoryStock = { id: string; complimentaryStock: number; purchaseStock: number }
 
 export function ApprovalDecisionDialog({ step, action, open, onOpenChange, onDecided }: DecisionDialogProps) {
   const [revising, setRevising] = useState(false)
   const [ticketType, setTicketType] = useState<"COMPLIMENTARY" | "PURCHASE">("COMPLIMENTARY")
+  const [modes, setModes] = useState<Record<string, SplitMode>>({})
+  const [complimentaryCounts, setComplimentaryCounts] = useState<Record<string, number>>({})
   const [remarks, setRemarks] = useState("")
   const [confidentialRemarks, setConfidentialRemarks] = useState("")
   const [quantities, setQuantities] = useState<Record<string, number>>({})
@@ -53,6 +57,8 @@ export function ApprovalDecisionDialog({ step, action, open, onOpenChange, onDec
         if (active) setAvailability(map)
       })
       .catch(() => {})
+    setModes({})
+    setComplimentaryCounts({})
     setRevising(false)
     setTicketType(step.request.preferredType === "PURCHASE" ? "PURCHASE" : "COMPLIMENTARY")
     setQuantities({})
@@ -70,8 +76,25 @@ export function ApprovalDecisionDialog({ step, action, open, onOpenChange, onDec
     revising ? quantities[item.id] ?? item.requestedQuantity
       : isFullApproval ? item.requestedQuantity : quantities[item.id] ?? item.approvedQuantity,
   ]))
+  const splits = Object.fromEntries(step.request.items.map(item => {
+    const previous = item.approvedComplimentaryQuantity
+    const originalMode = step.request.preferredType === "PURCHASE" ? "100% Purchase" : "100% Complimentary"
+    const mode = modes[item.id] ?? (previous == null || !item.approvedQuantity ? originalMode
+      : previous === 0 ? "100% Purchase" : previous === item.approvedQuantity ? "100% Complimentary" : "Mixed")
+    const total = decisionQuantities[item.id]
+    const complimentary = mode === "100% Purchase" ? 0 : mode === "100% Complimentary" ? total
+      : complimentaryCounts[item.id] ?? Math.min(previous ?? 0, total)
+    return [item.id, { mode, complimentary, purchase: total - complimentary }]
+  }))
   const needsRemarks = !isApproval || !step.quickApproval
-  const submitLabel = revising ? "Save revision" : titles[action]
+  const totalComplimentary = Object.values(splits).reduce((sum, item) => sum + item.complimentary, 0)
+  const totalPurchase = Object.values(splits).reduce((sum, item) => sum + item.purchase, 0)
+  const portions = [
+    totalComplimentary > 0 && `${totalComplimentary} Complimentary`,
+    totalPurchase > 0 && `${totalPurchase} Purchase`,
+  ].filter(Boolean).join(" + ")
+  const submitLabel = revising ? "Save revision"
+    : isApproval && Object.keys(modes).length > 0 && portions ? `Approve ${portions}` : titles[action]
 
   function changeRevisionMode() {
     setRevising((current) => !current)
@@ -103,7 +126,7 @@ export function ApprovalDecisionDialog({ step, action, open, onOpenChange, onDec
         action,
         remarks: remarks.trim(),
         ...(confidentialRemarks.trim() ? { confidentialRemarks: confidentialRemarks.trim() } : {}),
-        ...(isApproval ? { items: step.request.items.map((item) => ({ requestItemId: item.id, approvedQuantity: decisionQuantities[item.id] })) } : {}),
+        ...(isApproval ? { items: step.request.items.map((item) => ({ requestItemId: item.id, approvedQuantity: decisionQuantities[item.id], complimentaryQuantity: splits[item.id].complimentary })) } : {}),
       })
       onOpenChange(false)
       await onDecided()
@@ -172,6 +195,27 @@ export function ApprovalDecisionDialog({ step, action, open, onOpenChange, onDec
                     onChange={(event) => setQuantities((current) => ({ ...current, [item.id]: event.target.valueAsNumber }))}
                     aria-describedby={isFullApproval || revising ? undefined : `approved-bounds-${item.id}`}
                   />
+                  {!revising && <fieldset className="space-y-2 sm:col-span-2">
+                    <legend className="text-sm font-medium">Approve as</legend>
+                    <div className="flex flex-wrap gap-2">
+                      {(["100% Complimentary", "Mixed", "100% Purchase"] as const).map(mode => (
+                        <label key={mode} className="flex cursor-pointer items-center gap-2 rounded-md border px-3 py-2">
+                          <input type="radio" name={`purpose-${item.id}`} checked={splits[item.id].mode === mode}
+                            onChange={() => setModes(current => ({ ...current, [item.id]: mode }))} />
+                          {mode}
+                        </label>
+                      ))}
+                    </div>
+                    {splits[item.id].mode === "Mixed" && <div className="flex flex-wrap items-end gap-3">
+                      <div><Label htmlFor={`comp-${item.id}`}>Complimentary tickets</Label>
+                        <Input id={`comp-${item.id}`} className="w-28" type="number" required min={0} max={decisionQuantities[item.id]}
+                          value={Number.isFinite(splits[item.id].complimentary) ? splits[item.id].complimentary : ""}
+                          onChange={event => setComplimentaryCounts({ ...complimentaryCounts, [item.id]: event.target.valueAsNumber })} />
+                      </div>
+                      <output className="pb-2 text-sm">{Number.isFinite(splits[item.id].purchase) && splits[item.id].purchase >= 0
+                        ? `${splits[item.id].purchase} Purchase` : "Check complimentary quantity"}</output>
+                    </div>}
+                  </fieldset>}
                   {!isFullApproval && !revising && <span id={`approved-bounds-${item.id}`} className="sr-only">Between {item.approvedQuantity} and {item.requestedQuantity}</span>}
                 </div>
               ))}

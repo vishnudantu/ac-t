@@ -542,6 +542,7 @@ model RequestItem {
   requesterId       String?
   ticketCategoryId  String
   requestedQuantity Int
+  approvedComplimentaryQuantity Int?
   approvedQuantity  Int      @default(0)
   allocatedQuantity Int      @default(0)
   issuedQuantity    Int      @default(0)
@@ -750,6 +751,7 @@ model Allocation {
 }
 
 model AllocationItem {
+  ticketPurpose    String?
   id               String    @id @default(cuid())
   allocationId     String
   requestItemId    String

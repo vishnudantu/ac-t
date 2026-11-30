@@ -11,7 +11,7 @@ export async function allocateFinalApproval(
   request: AllocationRequest,
   stepId: string,
   officerId: string,
-  decisions: Array<{ requestItemId: string; approvedQuantity: number }>,
+  decisions: Array<{ requestItemId: string; approvedQuantity: number; complimentaryQuantity?: number }>,
   totalQuantity: number,
 ) {
   if (request.totalAllocated || request.totalIssued || request.items.some((item) => item.allocatedQuantity || item.issuedQuantity)) {
@@ -29,17 +29,19 @@ export async function allocateFinalApproval(
     include: { allocations: purposeAllocations },
     orderBy: [{ standName: 'asc' }, { blockName: 'asc' }, { id: 'asc' }],
   })
-  const quantities = new Map(decisions.map((decision) => [decision.requestItemId, decision.approvedQuantity]))
-  const purpose = request.preferredType ?? 'COMPLIMENTARY'
-  const initial = new Map(pools.map(pool => [pool.id, availableForPurpose(pool, purpose)]))
-  const available = new Map(initial)
+  const quantities = new Map(decisions.map(decision => [decision.requestItemId, decision]))
+  const purposes = ['COMPLIMENTARY', 'PURCHASE'] as const
+  const availableByPurpose = new Map(purposes.map(purpose => [
+    purpose, new Map(pools.map(pool => [pool.id, availableForPurpose(pool, purpose)])),
+  ]))
+  const usedByPool = new Map<string, number>()
   const items: Prisma.AllocationItemUncheckedCreateWithoutAllocationInput[] = []
   const quotaUse = new Map<string, number>()
   const categoryQuotaUse = new Map<string, number>()
 
   for (const item of [...request.items].sort((a, b) => a.id.localeCompare(b.id))) {
-    const approved = quantities.get(item.id) ?? 0
-    if (!approved) continue
+    const decision = quantities.get(item.id)
+    if (!decision?.approvedQuantity) continue
     const category = item.ticketCategory
     if (!category.isActive || category.matchId !== request.matchId) {
       throw new LifecycleRuleError('Approval category must be active and belong to the request match', 409)
@@ -47,47 +49,58 @@ export async function allocateFinalApproval(
     const requester = requesterById.get(item.requesterId ?? request.requesterId)
     if (!requester) throw new LifecycleRuleError('The ticket requester could not be found', 409)
     const linkedQuota = requester.organisation?.quotaPool
-    const quota = purpose === 'COMPLIMENTARY' && linkedQuota?.matchId === request.matchId ? linkedQuota : undefined
-    const categoryQuota = quota?.quotaAllocations.find((row) => row.ticketCategoryId === item.ticketCategoryId)
-    const quotaRemaining = quota?.isActive && categoryQuota ? Math.max(0, Math.min(
-      quota.totalAllocation - quota.consumedQuantity - (quotaUse.get(quota.id) ?? 0),
-      categoryQuota.allocatedQuantity - categoryQuota.consumedQuantity - (categoryQuotaUse.get(categoryQuota.id) ?? 0),
-    )) : 0
-    const stand = item.preferredStand ?? request.preferredStand
-    const eligible = pools.filter((pool) => pool.ticketCategoryId === item.ticketCategoryId
-      && (pool.ticketPurpose === purpose || pool.ticketPurpose === 'MIXED')
-      && (!stand || pool.standName === stand)
-      && (!item.preferredBlock || pool.blockName === item.preferredBlock)
-      && (pool.quotaPoolId ? pool.quotaPoolId === quota?.id : !pool.isQuotaPool))
-      .sort((a, b) => Number(Boolean(b.quotaPoolId)) - Number(Boolean(a.quotaPoolId)))
-    const poolRemaining = eligible.reduce((sum, pool) => sum + Math.max(0, available.get(pool.id) ?? 0), 0)
-    const allocatable = quota ? Math.min(quotaRemaining, poolRemaining) : poolRemaining
-    if (approved > allocatable) {
-      const poolNames = eligible.map((pool) => [pool.standName, pool.blockName].filter(Boolean).join(' / ')).join(', ')
-      const quotaMessage = quota ? ` Quota ${quota.displayName} remaining: ${quotaRemaining}.` : ''
-      throw new LifecycleRuleError(
-        `${category.displayName} (${poolNames || 'no eligible ' + purpose.toLowerCase() + ' pools'}): requested ${item.requestedQuantity}, proposed ${approved}, available ${poolRemaining}, shortage ${approved - allocatable}.${quotaMessage}`,
-        409,
-      )
+    if (decision.complimentaryQuantity === undefined && request.preferredType != null
+      && !['COMPLIMENTARY', 'PURCHASE'].includes(request.preferredType)) {
+      throw new LifecycleRuleError('Select the approved ticket purpose for this request', 409)
     }
-    if (quota && categoryQuota) {
-      quotaUse.set(quota.id, (quotaUse.get(quota.id) ?? 0) + approved)
-      categoryQuotaUse.set(categoryQuota.id, (categoryQuotaUse.get(categoryQuota.id) ?? 0) + approved)
-    }
-    let remaining = approved
-    for (const pool of eligible) {
-      if (!remaining) break
-      const balance = available.get(pool.id) ?? 0
-      const quantity = Math.min(remaining, balance)
-      if (quantity <= 0) continue
-      available.set(pool.id, balance - quantity)
-      remaining -= quantity
-      items.push({
-        requestItemId: item.id, inventoryPoolId: pool.id, ticketCategoryId: category.id,
-        quantity, standName: pool.standName, blockName: pool.blockName,
-        isFromQuota: Boolean(quota), quotaPoolId: quota?.id,
-        status: 'CONFIRMED',
-      })
+    const complimentary = decision.complimentaryQuantity ?? (request.preferredType === 'PURCHASE' ? 0 : decision.approvedQuantity)
+    for (const purpose of purposes) {
+      const approved = purpose === 'COMPLIMENTARY' ? complimentary : decision.approvedQuantity - complimentary
+      if (!approved) continue
+      const available = availableByPurpose.get(purpose)!
+      const quota = purpose === 'COMPLIMENTARY' && linkedQuota?.matchId === request.matchId ? linkedQuota : undefined
+      const categoryQuota = quota?.quotaAllocations.find((row) => row.ticketCategoryId === item.ticketCategoryId)
+      const quotaRemaining = quota?.isActive && categoryQuota ? Math.max(0, Math.min(
+        quota.totalAllocation - quota.consumedQuantity - (quotaUse.get(quota.id) ?? 0),
+        categoryQuota.allocatedQuantity - categoryQuota.consumedQuantity - (categoryQuotaUse.get(categoryQuota.id) ?? 0),
+      )) : 0
+      const stand = item.preferredStand ?? request.preferredStand
+      const eligible = pools.filter((pool) => pool.ticketCategoryId === item.ticketCategoryId
+        && (pool.ticketPurpose === purpose || pool.ticketPurpose === 'MIXED')
+        && (!stand || pool.standName === stand)
+        && (!item.preferredBlock || pool.blockName === item.preferredBlock)
+        && (pool.quotaPoolId ? pool.quotaPoolId === quota?.id : !pool.isQuotaPool))
+        .sort((a, b) => Number(Boolean(b.quotaPoolId)) - Number(Boolean(a.quotaPoolId)))
+      const poolRemaining = eligible.reduce((sum, pool) => sum + Math.max(0, available.get(pool.id) ?? 0), 0)
+      const allocatable = quota ? Math.min(quotaRemaining, poolRemaining) : poolRemaining
+      if (approved > allocatable) {
+        const poolNames = eligible.map((pool) => [pool.standName, pool.blockName].filter(Boolean).join(' / ')).join(', ')
+        const quotaMessage = quota ? ` Quota ${quota.displayName} remaining: ${quotaRemaining}.` : ''
+        throw new LifecycleRuleError(
+          `${category.displayName} (${poolNames || 'no eligible ' + purpose.toLowerCase() + ' pools'}): requested ${item.requestedQuantity}, proposed ${approved}, available ${poolRemaining}, shortage ${approved - allocatable}. Ticket purpose: ${purpose.toLowerCase()}.${quotaMessage}`,
+          409,
+        )
+      }
+      if (quota && categoryQuota) {
+        quotaUse.set(quota.id, (quotaUse.get(quota.id) ?? 0) + approved)
+        categoryQuotaUse.set(categoryQuota.id, (categoryQuotaUse.get(categoryQuota.id) ?? 0) + approved)
+      }
+      let remaining = approved
+      for (const pool of eligible) {
+        if (!remaining) break
+        const balance = available.get(pool.id) ?? 0
+        const quantity = Math.min(remaining, balance)
+        if (quantity <= 0) continue
+        usedByPool.set(pool.id, (usedByPool.get(pool.id) ?? 0) + quantity)
+        available.set(pool.id, balance - quantity)
+        remaining -= quantity
+        items.push({
+          requestItemId: item.id, inventoryPoolId: pool.id, ticketCategoryId: category.id,
+          quantity, ticketPurpose: purpose, standName: pool.standName, blockName: pool.blockName,
+          isFromQuota: Boolean(quota), quotaPoolId: quota?.id,
+          status: 'CONFIRMED',
+        })
+      }
     }
   }
 
@@ -98,8 +111,7 @@ export async function allocateFinalApproval(
     items: { create: items.map((item) => ({ ...item, confirmedAt })) },
   } })
   for (const pool of pools) {
-    const next = available.get(pool.id) ?? pool.availableQuantity
-    const quantity = (initial.get(pool.id) ?? 0) - next
+    const quantity = usedByPool.get(pool.id) ?? 0
     if (!quantity) continue
     const result = await tx.inventoryPool.updateMany({
       where: { id: pool.id, availableQuantity: pool.availableQuantity },

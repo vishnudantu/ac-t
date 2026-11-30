@@ -96,7 +96,7 @@ export const PATCH = withApiHandler<Context>(async (request, session, context) =
       ? input.items.reduce((sum, item) => sum + item.requestedQuantity, 0)
       : undefined
     if (firstStep) {
-      await tx.requestItem.updateMany({ where: { requestId: id }, data: { approvedQuantity: 0 } })
+      await tx.requestItem.updateMany({ where: { requestId: id }, data: { approvedQuantity: 0, approvedComplimentaryQuantity: null } })
     }
     const updated = await tx.request.update({ where: { id, version: current.version }, data: {
       priority: input.priority,

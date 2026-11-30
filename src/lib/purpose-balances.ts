@@ -3,7 +3,7 @@ import { inventoryPurposeTotals } from './inventory-purpose'
 ﻿export const purposeAllocations = {
   where: { releasedAt: null, status: { in: ['RESERVED', 'CONFIRMED', 'ISSUED'] } },
   select: {
-    quantity: true,
+    quantity: true, ticketPurpose: true,
     allocation: { select: { request: { select: { preferredType: true } } } },
     issuances: { where: { status: 'ISSUED' }, select: { quantity: true } },
   },
@@ -18,6 +18,7 @@ interface PoolBalanceInput {
   complimentaryQuantity: number
   purchaseQuantity: number
   allocations?: {
+    ticketPurpose?: string | null
     quantity: number
     allocation: { request: { preferredType: string | null } }
     issuances: { quantity: number }[]
@@ -34,7 +35,7 @@ export function purposeBalances(p: PoolBalanceInput) {
   for (const item of p.allocations ?? []) {
     const issued = item.issuances.reduce((sum, row) => sum + row.quantity, 0)
     if (issued > item.quantity) return { ...balance, complimentaryIssued: 0, purchaseIssued: 0 }
-    const purpose = item.allocation.request.preferredType
+    const purpose = item.ticketPurpose ?? item.allocation.request.preferredType
     if (purpose === 'COMPLIMENTARY') {
       complimentary += item.quantity
       balance.complimentaryIssued += issued
