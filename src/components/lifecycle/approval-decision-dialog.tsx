@@ -70,7 +70,7 @@ export function ApprovalDecisionDialog({ step, action, open, onOpenChange, onDec
     revising ? quantities[item.id] ?? item.requestedQuantity
       : isFullApproval ? item.requestedQuantity : quantities[item.id] ?? item.approvedQuantity,
   ]))
-  const needsRemarks = revising || !isApproval || !step.quickApproval
+  const needsRemarks = !isApproval || !step.quickApproval
   const submitLabel = revising ? "Save revision" : titles[action]
 
   function changeRevisionMode() {
@@ -178,7 +178,7 @@ export function ApprovalDecisionDialog({ step, action, open, onOpenChange, onDec
             </fieldset>
           )}
           <div className="space-y-2">
-            <Label htmlFor="decision-remarks">{revising ? "Revision reason" : needsRemarks ? "Remarks" : "Remarks (optional)"} {needsRemarks && <span className="text-destructive" aria-hidden="true">*</span>}</Label>
+            <Label htmlFor="decision-remarks">{revising ? "Revision reason" : "Remarks"}{!needsRemarks && " (optional)"} {needsRemarks && <span className="text-destructive" aria-hidden="true">*</span>}</Label>
             <Textarea id="decision-remarks" required={needsRemarks} maxLength={2000} rows={3} value={remarks} onChange={(event) => setRemarks(event.target.value)} placeholder="Record the basis for this decision" />
           </div>
           {!revising && <div className="space-y-2">

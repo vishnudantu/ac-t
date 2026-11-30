@@ -88,6 +88,7 @@ describe('approval decision route', () => {
       },
     }
     const tx = {
+      systemSetting: prismaMock.systemSetting,
       roleAssignment: { findMany: jest.fn().mockResolvedValue([]) },
       approvalStep: { findFirst: jest.fn().mockResolvedValue(step), updateMany: jest.fn(), update: jest.fn() },
       request: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
@@ -121,6 +122,14 @@ describe('approval decision route', () => {
     expect(audit).toMatchObject({ action: 'REVISE_REQUEST', entityId: 'request-1', userId: 'user-1', reason: revision.reason })
     expect(JSON.parse(audit.oldValues)).toMatchObject({ totalRequested: 2, ticketType: 'COMPLIMENTARY' })
     expect(JSON.parse(audit.newValues)).toMatchObject({ totalRequested: 25, ticketType: 'PURCHASE' })
+    const designated = { value: session.userId }
+    prismaMock.systemSetting.findUnique.mockResolvedValueOnce(designated).mockResolvedValueOnce(null)
+    expect((await post({ ...revision, reason: '' })).status).toBe(403)
+    prismaMock.systemSetting.findUnique.mockResolvedValueOnce(designated).mockResolvedValueOnce(designated)
+    expect((await post({ ...revision, reason: '' })).status).toBe(200)
+    expect(tx.auditEvent.create.mock.calls[1][0].data).toMatchObject({
+      action: 'REVISE_REQUEST', userId: session.userId, reason: '',
+    })
   })
 
   it('claims the step and request version before advancing and auditing a partial approval', async () => {
@@ -489,6 +498,9 @@ describe('request creation route', () => {
     prismaMock.$transaction.mockImplementation(async (callback) => callback(tx))
     const response = await requestsPost(request({ ...baseRequest, status: 'SUBMITTED' }))
     expect(response.status).toBe(422)
-    expect(tx.request.create).not.toHaveBeenCalled()
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining('No active approver role') })
+    await expect(prismaMock.$transaction.mock.results[0].value).rejects.toThrow('No active approver role')
+    expect(tx.approvalStep.createMany).not.toHaveBeenCalled()
+    expect(tx.auditEvent.create).not.toHaveBeenCalled()
   })
 })

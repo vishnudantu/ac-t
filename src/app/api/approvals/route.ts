@@ -78,9 +78,14 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     if (!session) return responseError('Unauthorized', 401)
     if (!hasPermission(session.permissions, 'approvals:decide')) return responseError('Forbidden', 403)
     const body = await request.json()
-    const withoutNotes = (body?.action === 'APPROVE' || body?.action === 'PARTIAL') && !body?.remarks?.trim?.()
+    const withoutNotes = body?.action === 'REVISE'
+      ? !body.reason?.trim?.()
+      : (body?.action === 'APPROVE' || body?.action === 'PARTIAL') && !body?.remarks?.trim?.()
     const allowQuick = withoutNotes && await godModeUser(prisma) === session.userId
-    const input = z.union([approvalRevisionSchema, buildApprovalActionSchema(allowQuick)]).parse(body)
+    const revisionSchema = allowQuick
+      ? approvalRevisionSchema.extend({ reason: z.string().trim().max(2000).default('') })
+      : approvalRevisionSchema
+    const input = z.union([revisionSchema, buildApprovalActionSchema(allowQuick)]).parse(body)
     const result = await prisma.$transaction(async (tx) => {
       if (allowQuick && await godModeUser(tx) !== session.userId) throw new LifecycleRuleError('GOD Mode is no longer enabled', 403)
       const roleIds = await activeRoleIds(tx, session.userId)
@@ -96,7 +101,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         : await findAssignedStep(tx, input.stepId, session.userId, roleIds)
       const mayEscalate = overseeAll && step.stepDefinition.allowEscalation && step.deadlineAt && step.deadlineAt <= new Date()
       const assigned = step.assignedToId === session.userId || (step.assignedRoleId !== null && roleIds.includes(step.assignedRoleId))
-      if (input.action !== 'REVISE' && !input.remarks && !assigned) throw new LifecycleRuleError('Quick approval requires an assigned step', 403)
+      if (allowQuick && !assigned) throw new LifecycleRuleError('Quick approval requires an assigned step', 403)
       if (!hasRole(session.roles, 'SUPER_ADMIN') && !mayEscalate) {
         if (!assigned) throw new LifecycleRuleError('This approval step is not assigned to the current user', 403)
         assertApproverAssigned(step, session.userId, session.roles)
