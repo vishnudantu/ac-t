@@ -360,10 +360,20 @@ test('GOD Mode checkbox grants only the selected user full and partial approval 
     await expect(approver).toHaveURL(/\/dashboard/)
     for (const quantity of [5, 2]) {
       const fixture = await createFixture(10, designated.id)
-      const request = await submitRequest(page, fixture, 5)
+      const request = await submitRequest(page, fixture, quantity === 5 ? 4 : 5)
       await approver.goto('/approvals')
       await approver.getByLabel('Filter approval steps on this page').fill(request.requestNumber)
       if (quantity === 5) {
+        await approver.getByRole('button', { name: 'Review request' }).click()
+        await approver.getByRole('button', { name: 'Revise request' }).click()
+        const revision = approver.getByRole('dialog', { name: 'Revise requested tickets' })
+        await expect(revision.getByLabel('Revision reason (optional)')).toHaveValue('')
+        await revision.getByRole('spinbutton', { name: 'Suite-5' }).fill('5')
+        await revision.getByRole('button', { name: 'Save revision' }).click()
+        await expect(revision).toBeHidden()
+        expect(await prisma.auditEvent.count({ where: {
+          entityId: request.id, action: 'REVISE_REQUEST', reason: '', userId: designated.id,
+        } })).toBe(1)
         await approver.getByRole('button', { name: 'Approve full (5)', exact: true }).click()
       } else {
         await approver.getByRole('button', { name: 'Partial', exact: true }).click()
@@ -384,6 +394,20 @@ test('GOD Mode checkbox grants only the selected user full and partial approval 
     await expect(page.getByRole('button', { name: /Approve full/ })).toHaveCount(0)
     const step = await prisma.approvalStep.findFirstOrThrow({ where: { requestId: ordinary.id } })
     const item = await prisma.requestItem.findFirstOrThrow({ where: { requestId: ordinary.id } })
+    await page.getByRole('button', { name: 'Approve', exact: true }).click()
+    await page.getByRole('button', { name: 'Revise request' }).click()
+    const revision = page.getByRole('dialog', { name: 'Revise requested tickets' })
+    await revision.getByRole('spinbutton', { name: 'Suite-5' }).fill('4')
+    await revision.getByRole('button', { name: 'Save revision' }).click()
+    await expect(revision.getByLabel(/^Revision reason/)).toBeFocused()
+    const refused = await page.request.post('/api/approvals', { data: {
+      action: 'REVISE', stepId: step.id, requestVersion: ordinary.version, ticketType: 'COMPLIMENTARY',
+      items: [{ requestItemId: item.id, requestedQuantity: 4 }],
+    } })
+    expect(refused.status()).toBe(400)
+    expect(await prisma.request.findUniqueOrThrow({ where: { id: ordinary.id } })).toMatchObject({
+      totalRequested: 5, version: ordinary.version,
+    })
     for (const action of ['APPROVE', 'PARTIAL']) {
       const response = await page.request.post('/api/approvals', { data: {
         stepId: step.id, action, requestVersion: ordinary.version,
