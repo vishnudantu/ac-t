@@ -1,5 +1,7 @@
 "use client"
 
+import { RequestedTicketType } from "./requested-ticket-type"
+
 import { useEffect, useState } from "react"
 import { AlertCircle } from "lucide-react"
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -122,7 +124,7 @@ export function ApprovalDecisionDialog({ step, action, open, onOpenChange, onDec
         <form id="approval-decision-form" className="space-y-5" onSubmit={submit}>
           {isApproval && (
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-sm">Requested ticket type: {step.request.preferredType === "PURCHASE" ? "Purchase" : "Complimentary"}</p>
+              <RequestedTicketType type={step.request.preferredType} />
               <Button type="button" variant="outline" size="sm" disabled={submitting} onClick={changeRevisionMode}>
                 {revising ? "Back to approval" : "Revise request"}
               </Button>
