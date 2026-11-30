@@ -109,7 +109,7 @@ describe('approval decision route', () => {
     expect(tx.request.updateMany).not.toHaveBeenCalled()
     expect((await post(revision)).status).toBe(200)
     expect(tx.requestItem.update).toHaveBeenCalledWith({
-      where: { id: 'item-1' }, data: { requestedQuantity: 25, approvedQuantity: 0 },
+      where: { id: 'item-1' }, data: { requestedQuantity: 25, approvedQuantity: 0, approvedComplimentaryQuantity: null },
     })
     expect(tx.request.updateMany).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ preferredType: 'PURCHASE', totalRequested: 25, totalApproved: 0 }),

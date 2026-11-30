@@ -530,7 +530,7 @@ test('allocation lookup searches suite, box and requester and exports the filter
   expect(sheet.rowCount).toBe(2)
   expect(sheet.getRow(2).getCell(1).value).toBe(first.requester.fullName)
   expect(sheet.getRow(2).getCell(3).value).toBe(request.requestNumber)
-  expect(cells.slice(-3)).toEqual(['5', '0', '5'])
+  expect(cells.slice(6, 9)).toEqual(['5', '0', '5'])
   expect([7, 8, 9].map(column => sheet.getRow(2).getCell(column).value)).toEqual([5, 0, 5])
   await page.getByLabel('Match', { exact: true }).selectOption(second.match.id)
   await expect(page.getByText('No active allocations match your search.')).toBeVisible()
@@ -703,5 +703,75 @@ for (const [type, label] of [
     await expect(dialog.getByText(badge, { exact: true })).toBeVisible()
     await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
     await expect(dialog).toBeHidden()
+  })
+}
+
+
+for (const [mode, complimentary] of [['Mixed', 20], ['100% Complimentary', 30], ['100% Purchase', 0]] as const) {
+  test(`final approval split: ${mode} without restarting the chain`, async ({ page }) => {
+    test.setTimeout(240_000)
+    const fixture = await createFixture(60)
+    const quota = mode === 'Mixed' ? 20 : 30
+    await prisma.inventoryPool.update({ where: { id: fixture.pool.id }, data: {
+      ticketPurpose: 'MIXED', complimentaryQuantity: 30, purchaseQuantity: 30,
+    } })
+    await prisma.quotaPool.update({ where: { id: fixture.quota.id }, data: { totalAllocation: quota } })
+    await prisma.quotaAllocation.updateMany({ where: { quotaPoolId: fixture.quota.id }, data: { allocatedQuantity: quota } })
+    const workflow = await prisma.approvalWorkflow.findFirstOrThrow({ where: { matchId: fixture.match.id } })
+    await prisma.approvalStepDefinition.create({ data: {
+      workflowId: workflow.id, stepOrder: 2, name: 'Final sign-off', approverUserId: officerId,
+    } })
+    const request = await submitRequest(page, fixture, 30, complimentary === 30 ? 'PURCHASE' : 'COMPLIMENTARY')
+    await page.goto('/approvals')
+    const card = (order: number) => page.getByRole('region', { name: `${request.requestNumber} · Step ${order}`, exact: true })
+    await card(1).getByRole('button', { name: 'Approve', exact: true }).click()
+    const review = page.getByRole('dialog', { name: 'Approve request' })
+    await review.getByLabel(/^Remarks/).fill('Initial review')
+    await review.getByRole('button', { name: 'Approve request', exact: true }).click()
+    await expect(review).toBeHidden()
+    const first = await prisma.approvalStep.findFirstOrThrow({ where: { requestId: request.id, stepOrder: 1 } })
+    expect(first.status).toBe('APPROVED')
+    await expect(card(2)).toContainText('In Progress')
+    await card(2).getByRole('button', { name: 'Approve', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: 'Approve request' })
+    await dialog.getByLabel(/^Remarks/).fill('Final decision')
+    if (mode === 'Mixed') {
+      await dialog.getByRole('button', { name: 'Approve request' }).click()
+      await expect(dialog.getByText(/shortage 10/)).toBeVisible()
+      await expectBalances(fixture, 60, 0, 0, 0)
+    }
+    await dialog.getByRole('radio', { name: mode, exact: true }).check()
+    if (mode === 'Mixed') {
+      await dialog.getByLabel('Complimentary tickets').fill('20')
+      await expect(dialog.getByText('10 Purchase', { exact: true })).toBeVisible()
+    }
+    const label = mode === 'Mixed' ? 'Approve 20 Complimentary + 10 Purchase'
+      : complimentary === 30 ? 'Approve 30 Complimentary' : 'Approve 30 Purchase'
+    await dialog.getByRole('button', { name: label, exact: true }).click()
+    await expect(dialog).toBeHidden()
+    expect(await prisma.approvalStep.findUniqueOrThrow({ where: { id: first.id } })).toEqual(first)
+    const allocation = await prisma.allocation.findFirstOrThrow({ where: { requestId: request.id }, include: { items: true } })
+    const portions = Object.fromEntries(allocation.items.map(i => [i.ticketPurpose, i.quantity]))
+    expect(portions).toEqual({ ...(complimentary ? { COMPLIMENTARY: complimentary } : {}),
+      ...(complimentary < 30 ? { PURCHASE: 30 - complimentary } : {}) })
+    await expectBalances(fixture, 30, 30, 0, complimentary)
+    for (const line of allocation.items) {
+      await page.goto('/distribution')
+      await page.getByRole('button', { name: 'Issue tickets', exact: true }).click()
+      const issue = page.getByRole('dialog', { name: 'Issue tickets' })
+      await issue.getByLabel('Confirmed allocation item').selectOption(line.id)
+      await issue.getByLabel('Quantity').fill(String(line.quantity))
+      await issue.getByLabel('Recipient name').fill('Test collector')
+      await issue.getByRole('button', { name: 'Issue tickets' }).click()
+      await expect(issue).toBeHidden()
+    }
+    await expectBalances(fixture, 30, 30, 30, complimentary)
+    const query = '?matchId=' + fixture.match.id
+    const expected = { complimentaryAvailable: 30 - complimentary, purchaseAvailable: complimentary,
+      complimentaryIssued: complimentary, purchaseIssued: 30 - complimentary }
+    expect((await (await page.request.get('/api/inventory' + query)).json()).inventory[0].balances).toEqual(expected)
+    expect((await (await page.request.get('/api/quotas' + query)).json()).inventoryByCategory[0]).toMatchObject(expected)
+    const report = await (await page.request.get('/api/reports' + query + '&view=pools')).json()
+    expect(report.detail.rows[0].slice(-4)).toEqual(Object.values(expected))
   })
 }

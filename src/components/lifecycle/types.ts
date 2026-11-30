@@ -1,5 +1,6 @@
 export interface RequestItemRecord {
   id: string
+  approvedComplimentaryQuantity?: number | null
   requestedQuantity: number
   approvedQuantity: number
   allocatedQuantity?: number
@@ -91,6 +92,7 @@ export interface MatchOption {
 }
 
 export interface AllocationItemRecord {
+  ticketPurpose?: string | null
   id: string
   quantity: number
   status: string

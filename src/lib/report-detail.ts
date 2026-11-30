@@ -24,20 +24,20 @@ export async function readReportDetail(tx: Prisma.TransactionClient, view: Detai
       },
       select: {
         allocation: { select: { match: { select: { title: true } }, request: { select: {
-          requestNumber: true, requester: { select: { fullName: true } },
+          requestNumber: true, preferredType: true, requester: { select: { fullName: true } },
         } } } },
-        ticketCategory: { select: { displayName: true } }, standName: true, blockName: true, quantity: true,
+        ticketCategory: { select: { displayName: true } }, standName: true, blockName: true, quantity: true, ticketPurpose: true,
         issuances: { where: { status: 'ISSUED' }, select: { quantity: true } },
       },
       orderBy: [{ standName: 'asc' }, { id: 'asc' }],
     })
     return {
-      headers: ['Allocated to', 'Match', 'Request', 'Category', 'Stand', 'Block', 'Allocated', 'Issued', 'Remaining to issue'],
+      headers: ['Allocated to', 'Match', 'Request', 'Category', 'Stand', 'Block', 'Allocated', 'Issued', 'Remaining to issue', 'Ticket purpose'],
       rows: items.map(item => {
         const issued = item.issuances.reduce((sum, issuance) => sum + issuance.quantity, 0)
         const { match, request } = item.allocation
         return [request.requester.fullName, match.title, request.requestNumber, item.ticketCategory.displayName,
-          item.standName, item.blockName, item.quantity, issued, item.quantity - issued]
+          item.standName, item.blockName, item.quantity, issued, item.quantity - issued, item.ticketPurpose ?? request.preferredType]
       }),
     }
   }
@@ -61,27 +61,27 @@ export async function readReportDetail(tx: Prisma.TransactionClient, view: Detai
   if (view === 'allocations') {
     const items = await tx.allocationItem.findMany({
       where: { allocation: { matchId }, ticketCategory: { displayName: category } }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
-      include: { allocation: { select: { match: { select: { title: true } }, request: { select: { requestNumber: true, requester: { select: { fullName: true } } } } } },
+      include: { allocation: { select: { match: { select: { title: true } }, request: { select: { requestNumber: true, preferredType: true, requester: { select: { fullName: true } } } } } },
         ticketCategory: { select: { displayName: true } }, issuances: { select: { quantity: true } } },
     })
     return {
-      headers: ['Allocated to', 'Match', 'Request', 'Category', 'Stand', 'Block', 'Item status', 'Allocation quantity', 'Recorded issuance quantity', 'From quota'],
+      headers: ['Allocated to', 'Match', 'Request', 'Category', 'Stand', 'Block', 'Item status', 'Allocation quantity', 'Recorded issuance quantity', 'From quota', 'Ticket purpose'],
       rows: items.map(i => [i.allocation.request.requester.fullName, i.allocation.match.title, i.allocation.request.requestNumber,
         i.ticketCategory.displayName, i.standName, i.blockName, i.status, i.quantity,
-        i.issuances.reduce((sum, issuance) => sum + issuance.quantity, 0), i.isFromQuota ? 'Yes' : 'No']),
+        i.issuances.reduce((sum, issuance) => sum + issuance.quantity, 0), i.isFromQuota ? 'Yes' : 'No', i.ticketPurpose ?? i.allocation.request.preferredType]),
     }
   }
   const records = await tx.ticketIssuance.findMany({
     where: { matchId }, orderBy: [{ issuedAt: 'desc' }, { id: 'asc' }],
-    select: { match: { select: { title: true } }, request: { select: { requestNumber: true } },
-      allocationItem: { select: { allocation: { select: { allocationNumber: true } } } }, batch: { select: { batchNumber: true } },
+    select: { match: { select: { title: true } }, request: { select: { requestNumber: true, preferredType: true } },
+      allocationItem: { select: { ticketPurpose: true, allocation: { select: { allocationNumber: true } } } }, batch: { select: { batchNumber: true } },
       issuanceNumber: true, ticketCategory: true, standName: true, blockName: true, distributionMethod: true,
       quantity: true, issuedAt: true, deliveredAt: true, status: true, seatDetails: true, serialNumbers: true },
   })
   return {
-    headers: ['Match', 'Request', 'Allocation', 'Issuance', 'Batch', 'Category', 'Stand', 'Block', 'Method', 'Quantity', 'Status', 'Issued (UTC)', 'Delivered (UTC)', 'Seats', 'Serial numbers'],
+    headers: ['Match', 'Request', 'Allocation', 'Issuance', 'Batch', 'Category', 'Stand', 'Block', 'Method', 'Quantity', 'Status', 'Issued (UTC)', 'Delivered (UTC)', 'Seats', 'Serial numbers', 'Ticket purpose'],
     rows: records.map(i => [i.match.title, i.request.requestNumber, i.allocationItem.allocation.allocationNumber,
       i.issuanceNumber, i.batch?.batchNumber ?? null, i.ticketCategory, i.standName, i.blockName, i.distributionMethod,
-      i.quantity, i.status, i.issuedAt.toISOString(), i.deliveredAt?.toISOString() ?? null, i.seatDetails, i.serialNumbers.join(', ')]),
+      i.quantity, i.status, i.issuedAt.toISOString(), i.deliveredAt?.toISOString() ?? null, i.seatDetails, i.serialNumbers.join(', '), i.allocationItem.ticketPurpose ?? i.request.preferredType]),
   }
 }

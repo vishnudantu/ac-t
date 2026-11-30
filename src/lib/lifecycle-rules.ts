@@ -59,7 +59,9 @@ export const buildApprovalActionSchema = (quickApproval: boolean) => z.object({
   requestVersion: z.number().int().positive().optional(),
   remarks: quickApproval ? z.string().trim().max(2000).default('') : remarks,
   confidentialRemarks: optionalText,
-  items: z.array(z.object({ requestItemId: id, approvedQuantity }).strict()).optional(),
+  items: z.array(z.object({ requestItemId: id, approvedQuantity, complimentaryQuantity: approvedQuantity.optional() }).strict()
+    .refine(item => item.complimentaryQuantity === undefined || item.complimentaryQuantity <= item.approvedQuantity,
+      'Complimentary tickets cannot exceed the approved quantity')).optional(),
 }).strict().superRefine((input, context) => {
   if (quickApproval && !input.remarks && (!input.requestVersion || !['APPROVE', 'PARTIAL'].includes(input.action))) {
     context.addIssue({ code: z.ZodIssueCode.custom, path: ['remarks'], message: 'Only versioned approvals can omit remarks' })
