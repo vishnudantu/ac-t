@@ -2,12 +2,12 @@ import { NextRequest, NextResponse } from 'next/server'
 import type { Prisma } from '@prisma/client'
 import { generateRequestNumber } from '@/lib/utils'
 import { prisma } from '@/lib/prisma'
-import { hasPermission, hasRole, type SessionPayload } from '@/lib/auth'
-import { withApiHandler, ApiError } from '@/lib/api'
+import { hasPermission, type SessionPayload } from '@/lib/auth'
+import { withApiHandler } from '@/lib/api'
 import { requestCreateSchema, requestListQuerySchema } from '@/lib/validation'
 import { apiError } from '@/lib/api-core'
 import { MAX_REQUEST_ITEMS } from '@/lib/lifecycle-rules'
-import { ensureApprovalWorkflow } from '@/lib/approval-workflow'
+import { validateRequest, startRequestApproval } from '@/lib/request-submission'
 
 export const GET = withApiHandler(async (request: NextRequest, session: SessionPayload) => {
   if (!hasPermission(session.permissions, 'requests:read')) return apiError('Forbidden', 403)
@@ -55,39 +55,7 @@ export const POST = withApiHandler(async (request: NextRequest, session: Session
     return apiError('You do not have permission to assign requests', 403)
   }
   const created = await prisma.$transaction(async (tx) => {
-    const [match, requester, categories] = await Promise.all([
-      tx.match.findUnique({ where: { id: data.matchId }, select: { id: true, status: true } }),
-      tx.requester.findUnique({ where: { id: data.requesterId }, select: { id: true, isActive: true } }),
-      tx.ticketCategory.findMany({ where: { id: { in: data.items.map((item) => item.ticketCategoryId) } }, select: { id: true, matchId: true, isActive: true } }),
-    ])
-    if (!match || match.status === 'CANCELLED' || match.status === 'COMPLETED') throw new ApiError(422, 'Match is not accepting requests')
-    if (!requester?.isActive) throw new ApiError(422, 'Requester is not active')
-    if (categories.length !== new Set(data.items.map((item) => item.ticketCategoryId)).size || categories.some((category) => category.matchId !== data.matchId || !category.isActive)) {
-      throw new ApiError(422, 'Every category must be active and belong to the selected match')
-    }
-    if (data.assignedToId) {
-      const assignedTo = await tx.user.findUnique({ where: { id: data.assignedToId }, select: { isActive: true } })
-      if (!assignedTo?.isActive) throw new ApiError(422, 'Assigned user is not active')
-    }
-    // Duplicate detection: same requester, match and category in an open request.
-    const duplicates = await tx.request.findMany({
-      where: {
-        requesterId: data.requesterId,
-        matchId: data.matchId,
-        status: { in: ['DRAFT', 'SUBMITTED', 'UNDER_REVIEW', 'APPROVED', 'PARTIALLY_APPROVED'] },
-        items: { some: { ticketCategoryId: { in: data.items.map((item) => item.ticketCategoryId) } } },
-      },
-      select: { id: true, requestNumber: true, status: true, items: { select: { ticketCategoryId: true } } },
-      take: 5,
-    })
-    if (duplicates.length > 0 && !hasRole(session.roles, ['SUPER_ADMIN', 'APPROVAL_AUTHORITY', 'MATCH_ADMIN'])) {
-      const list = duplicates.map((duplicate) => duplicate.requestNumber).join(', ')
-      throw new ApiError(409, `A similar request already exists for this requester, match and category: ${list}. Review the existing request before submitting another.`)
-    }
-    const workflow = data.status === 'SUBMITTED' ? await ensureApprovalWorkflow(tx, data.matchId) : null
-    if (data.status === 'SUBMITTED' && !workflow) {
-      throw new ApiError(422, 'No active approver role is available for this match. Ask an administrator to seed roles or configure a workflow.')
-    }
+    await validateRequest(tx, data, session)
     const requestNumber = generateRequestNumber()
     const newRequest = await tx.request.create({
       data: {
@@ -114,20 +82,7 @@ export const POST = withApiHandler(async (request: NextRequest, session: Session
       },
       include: { items: { include: { ticketCategory: true } }, requester: true, match: true },
     })
-    if (workflow) {
-      await tx.approvalStep.createMany({ data: workflow.steps.map((step, index) => ({
-        requestId: newRequest.id,
-        workflowId: workflow.id,
-        stepDefinitionId: step.id,
-        stepOrder: step.stepOrder,
-        name: step.name,
-        status: index === 0 ? 'IN_PROGRESS' : 'PENDING',
-        assignedToId: step.approverUserId,
-        assignedRoleId: step.approverRoleId,
-        startedAt: index === 0 ? new Date() : null,
-        deadlineAt: step.timeoutHours ? new Date(Date.now() + step.timeoutHours * 60 * 60 * 1000) : null,
-      })) })
-    }
+    if (data.status === 'SUBMITTED') await startRequestApproval(tx, data.matchId, newRequest.id)
     await tx.auditEvent.create({ data: {
       userId: session.userId,
       matchId: data.matchId,

@@ -70,6 +70,7 @@ export default function RequestersPage() {
   const [deleting, setDeleting] = React.useState<RequesterListItem | null>(null)
   const canRead = Boolean(user?.permissions.includes("requests:read"))
   const canWrite = Boolean(user?.permissions.includes("requests:write"))
+  const canActivate = canWrite || Boolean(user?.roles?.includes("TICKET_ALLOCATION_OFFICER"))
   const canDelete = Boolean(user?.roles?.includes("SUPER_ADMIN"))
 
   React.useEffect(() => {
@@ -175,6 +176,18 @@ export default function RequestersPage() {
     }
   }
 
+  const activateRequester = async (requester: RequesterListItem) => {
+    setSaving(true)
+    try {
+      const result = await fetch(`/api/requesters/${encodeURIComponent(requester.id)}`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ isActive: true }),
+      })
+      if (!result.ok) throw new Error(apiError(await result.json(), 'Unable to activate requester'))
+      setNotice(`${requester.fullName} is now active.`)
+      setReloadKey(key => key + 1)
+    } catch (cause) { setNotice(errorMessage(cause)) } finally { setSaving(false) }
+  }
+
   const deleteRequester = async () => {
     if (!deleting) return
     setSaving(true)
@@ -205,7 +218,7 @@ export default function RequestersPage() {
         </div>
 
         {!sessionLoading && !canRead ? <PermissionAlert /> : <>
-          {notice && <Alert><AlertTitle>Requester created</AlertTitle><AlertDescription>{notice}</AlertDescription></Alert>}
+          {notice && <Alert><AlertTitle>Requester directory</AlertTitle><AlertDescription>{notice}</AlertDescription></Alert>}
           <Card><CardContent className="grid gap-4 pt-6 sm:grid-cols-[minmax(240px,1fr)_200px]">
             <div className="space-y-2"><Label htmlFor="requester-search">Search requesters</Label><div className="relative"><Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" /><Input id="requester-search" className="pl-10" placeholder="Name, phone, email or organisation" value={searchInput} onChange={(event) => setSearchInput(event.target.value)} /></div></div>
             <div className="space-y-2"><Label htmlFor="requester-category">Category</Label><select id="requester-category" className={selectClassName} value={category} onChange={(event) => { setCategory(event.target.value); setOffset(0) }}><option value="all">All categories</option>{categories.map((item) => <option key={item} value={item}>{formatStatus(item)}</option>)}</select></div>
@@ -222,7 +235,7 @@ export default function RequestersPage() {
                   <TableCell><Badge variant="secondary">{formatStatus(requester.requesterCategory)}</Badge><p className="mt-1 text-xs text-muted-foreground">Protocol level {requester.protocolLevel}</p></TableCell>
                   <TableCell className="text-right font-medium">{requester._count.requests}</TableCell><TableCell className="text-right font-medium">{requester.totalTickets}</TableCell>
                   <TableCell className="whitespace-nowrap text-sm text-muted-foreground">{requester.latestRequest ? formatDate(requester.latestRequest.createdAt) : "Never"}</TableCell>
-                  <TableCell><Badge variant={requester.isActive ? "success" : "secondary"}>{requester.isActive ? "Active" : "Inactive"}</Badge>{requester.isVerified && <span className="ml-1 text-xs text-muted-foreground">Verified</span>}</TableCell>
+                  <TableCell><Badge variant={requester.isActive ? "success" : "secondary"}>{requester.isActive ? "Active" : "Inactive"}</Badge>{!requester.isActive && canActivate && <Button size="sm" variant="outline" disabled={saving} onClick={() => void activateRequester(requester)}>Activate requester</Button>}{requester.isVerified && <span className="ml-1 text-xs text-muted-foreground">Verified</span>}</TableCell>
                   {canWrite && <TableCell><div className="flex justify-end gap-1"><Button variant="ghost" size="sm" asChild><Link href={`/requests/new?requester=${requester.id}`}><Plus className="mr-1 h-3.5 w-3.5" />New request</Link></Button><Button variant="ghost" size="icon" aria-label={`Edit ${requester.fullName}`} onClick={() => openEdit(requester)}><Pencil className="h-4 w-4" /></Button>{canDelete && <Button variant="ghost" size="icon" aria-label={`Delete ${requester.fullName}`} onClick={() => { setFormError(""); setDeleting(requester) }}><Trash2 className="h-4 w-4 text-destructive" /></Button>}</div></TableCell>}
                 </TableRow>
               })}</TableBody>

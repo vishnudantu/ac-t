@@ -552,3 +552,44 @@ test('suite, box and lounge dropdowns show the allocated requester and export ma
     }
   }
 })
+
+test('Ticket Allocation Officer activates a requester and submits an existing draft for approval', async ({ page, context }) => {
+  test.setTimeout(180_000)
+  const fixture = await createFixture()
+  await prisma.requester.update({ where: { id: fixture.requester.id }, data: { isActive: false } })
+  const officerRole = await prisma.role.create({ data: {
+    name: 'TICKET_ALLOCATION_OFFICER', displayName: 'Ticket Allocation Officer',
+    permissions: { create: { permission: { connect: { key: 'requests:read' } } } },
+  } })
+  const officer = await prisma.user.create({ data: {
+    fullName: 'Allocation officer', email: 'allocation-officer@example.test', passwordHash: await bcrypt.hash(password, 10),
+    roleAssignments: { create: { scope: 'GLOBAL', roleId: officerRole.id } },
+  } })
+  const draft = await prisma.request.create({ data: {
+    requestNumber: 'REQ-' + randomUUID(), requesterId: fixture.requester.id, matchId: fixture.match.id,
+    createdById: officerId, source: 'IN_PERSON', totalRequested: 2, status: 'DRAFT',
+    items: { create: { ticketCategoryId: fixture.category.id, requesterId: fixture.requester.id, requestedQuantity: 2 } },
+  } })
+  await context.clearCookies()
+  await page.goto('/login')
+  await page.getByLabel('Email').fill(officer.email)
+  await page.getByLabel('Password', { exact: true }).fill(password)
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await expect(page).toHaveURL(/\/dashboard/)
+  await page.goto('/requesters')
+  const row = page.getByRole('row').filter({ hasText: fixture.requester.fullName })
+  await expect(row.getByText('Inactive', { exact: true })).toBeVisible()
+  await row.getByRole('button', { name: 'Activate requester' }).click()
+  await expect(row.getByText('Active', { exact: true })).toBeVisible()
+  await page.reload()
+  await expect(row.getByText('Active', { exact: true })).toBeVisible()
+  await page.goto('/requests/' + draft.id)
+  await page.getByRole('button', { name: 'Submit for approval' }).click()
+  await expect(page.getByText(/^under review$/i).first()).toBeVisible()
+  await expect(page.getByRole('heading', { name: draft.requestNumber })).toBeVisible()
+  const result = await prisma.request.findUniqueOrThrow({ where: { id: draft.id }, include: { approvalSteps: true } })
+  expect(result.status).toBe('UNDER_REVIEW')
+  expect(result.approvalSteps).toHaveLength(1)
+  expect(result.approvalSteps[0]).toMatchObject({ status: 'IN_PROGRESS', assignedToId: officerId })
+  expect(await prisma.auditEvent.count({ where: { userId: officer.id, entityId: { in: [draft.id, fixture.requester.id] } } })).toBe(2)
+})
