@@ -1,5 +1,7 @@
 "use client"
 
+import { RequestedTicketType } from "./requested-ticket-type"
+
 import { postLifecycle } from "./client"
 import Link from "next/link"
 import { useState } from "react"
@@ -67,6 +69,7 @@ export function ApprovalQueue({ steps, canDecide, historical, filtered, onClear,
                 <div className="min-w-0 overflow-hidden">
                   <div className="flex flex-wrap items-center gap-2">
                     <Link href={`/requests/${request.id}`} className="font-mono text-sm font-semibold text-primary hover:underline">{request.requestNumber}</Link>
+                    <RequestedTicketType type={request.preferredType} />
                     <Badge className={getPriorityColor(request.priority)}>{formatStatus(request.priority)}</Badge>
                     <Badge className={getStatusColor(step.status)}>{formatStatus(step.status)}</Badge>
                   </div>

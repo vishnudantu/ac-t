@@ -653,3 +653,31 @@ test('workflow timeouts preserve deadlines unless a super administrator applies 
     await newStep(460)
   } finally { await adminContext.close() }
 })
+
+for (const [type, label] of [
+  ['COMPLIMENTARY', 'Complimentary'], ['PURCHASE', 'Purchase'], [null, 'Not recorded'],
+] as const) {
+  test(`approval ticket badge shows ${label} in the queue and decision dialog`, async ({ page }) => {
+    const fixture = await createFixture()
+    const definition = await prisma.approvalStepDefinition.findFirstOrThrow({ where: { workflow: { matchId: fixture.match.id } } })
+    const request = await prisma.request.create({ data: {
+      requestNumber: 'REQ-' + randomUUID(), matchId: fixture.match.id, requesterId: fixture.requester.id,
+      createdById: officerId, source: 'IN_PERSON', status: 'UNDER_REVIEW', preferredType: type, totalRequested: 2,
+      submittedAt: new Date(), items: { create: {
+        requesterId: fixture.requester.id, ticketCategoryId: fixture.category.id, requestedQuantity: 2,
+      } },
+      approvalSteps: { create: { workflowId: definition.workflowId, stepDefinitionId: definition.id,
+        name: definition.name, stepOrder: 1, assignedToId: officerId, status: 'IN_PROGRESS', startedAt: new Date() } },
+    } })
+    await page.goto('/approvals')
+    await page.getByLabel('Filter approval steps on this page').fill(request.requestNumber)
+    await expect(page.getByRole('link', { name: request.requestNumber })).toBeVisible()
+    const badge = 'Requested ticket type: ' + label
+    await expect(page.getByText(badge, { exact: true })).toBeVisible()
+    await page.getByRole('button', { name: 'Approve', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: 'Approve request' })
+    await expect(dialog.getByText(badge, { exact: true })).toBeVisible()
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click()
+    await expect(dialog).toBeHidden()
+  })
+}
