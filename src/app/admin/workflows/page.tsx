@@ -44,6 +44,8 @@ interface MatchOption { id: string; title: string }
 interface RoleOption { id: string; displayName: string }
 
 interface EditableStep {
+  includeOpen?: boolean
+  id?: string
   name: string
   approverRoleId: string
   minQuantity: string
@@ -69,6 +71,7 @@ export default function ApprovalWorkflowsPage() {
   const [form, setForm] = React.useState({ name: "", description: "" })
   const [steps, setSteps] = React.useState<EditableStep[]>([{ ...emptyStep }])
   const [saving, setSaving] = React.useState(false)
+  const [timeoutNotice, setTimeoutNotice] = React.useState("")
   const [formError, setFormError] = React.useState("")
   const [deleting, setDeleting] = React.useState<Workflow | null>(null)
   const canRead = Boolean(user?.permissions.includes("approvals:read"))
@@ -111,9 +114,11 @@ export default function ApprovalWorkflowsPage() {
   }
 
   function openEditEditor(workflow: Workflow) {
+    setTimeoutNotice("")
     setEditingWorkflow(workflow)
     setForm({ name: workflow.name, description: workflow.description || "" })
     setSteps(workflow.steps.map((step) => ({
+      id: step.id,
       name: step.name,
       approverRoleId: step.approverRoleId || "",
       minQuantity: String(step.minQuantity),
@@ -124,6 +129,33 @@ export default function ApprovalWorkflowsPage() {
     })))
     setFormError("")
     setEditorOpen(true)
+  }
+
+  async function saveTimeout(step: EditableStep) {
+    setTimeoutNotice("")
+    const original = editingWorkflow?.steps.find(candidate => candidate.id === step.id)
+    if (!editingWorkflow || !original) return
+    const hours = step.timeoutHours === "" ? null : Number(step.timeoutHours)
+    if (hours !== null && (!Number.isInteger(hours) || hours < 1 || hours > 720)) {
+      setFormError("Enter 1–720 whole hours, or leave blank for no timeout.")
+      return
+    }
+    setSaving(true)
+    setFormError("")
+    try {
+      const response = await fetch(`/api/approval-workflows/${encodeURIComponent(editingWorkflow.id)}`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ timeout: { stepId: original.id, previousHours: original.timeoutHours, hours, includeOpen: step.includeOpen } }),
+      })
+      const result = await response.json() as { error?: string; rescheduled?: number }
+      if (!response.ok) throw new Error(result.error || "Unable to save timeout")
+      setSteps(current => current.map(item => item.id === step.id ? { ...item, includeOpen: false } : item))
+      setEditingWorkflow({ ...editingWorkflow, steps: editingWorkflow.steps.map(item =>
+        item.id === original.id ? { ...item, timeoutHours: hours } : item) })
+      loadWorkflows(matchId)
+      setTimeoutNotice(step.includeOpen ? `${result.rescheduled} open approval steps updated.` : "Timeout saved for newly submitted requests.")
+    } catch (cause) { setFormError(cause instanceof Error ? cause.message : "Unable to save timeout") }
+    finally { setSaving(false) }
   }
 
   function moveStep(index: number, direction: -1 | 1) {
@@ -242,7 +274,7 @@ export default function ApprovalWorkflowsPage() {
       : <Card><EmptyState icon={<GitBranch className="h-10 w-10" />} title="Select a match" description="Choose a match to view and configure its approval workflows." /></Card>}
 
     <Dialog open={editorOpen} onOpenChange={(open) => { if (!saving) { setEditorOpen(open); if (!open) setEditingWorkflow(null) } }}><DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
-      <DialogHeader><DialogTitle>{editingWorkflow ? "Edit approval workflow" : "New approval workflow"}</DialogTitle><DialogDescription>{editingWorkflow ? "Update the workflow's details or reorder and edit its steps. Workflows with in-flight approvals cannot have their steps replaced." : "Define the sequential steps a request passes through after submission for the selected match."}</DialogDescription></DialogHeader>
+      <DialogHeader><DialogTitle>{editingWorkflow ? "Edit approval workflow" : "New approval workflow"}</DialogTitle><DialogDescription>{editingWorkflow ? "Update the workflow's details or reorder and edit its steps. Use Save timeout only to change the deadline for newly submitted requests. Super Administrators can also apply the timeout to open approvals." : "Define the sequential steps a request passes through after submission for the selected match."}</DialogDescription></DialogHeader>
       <form onSubmit={save} className="space-y-4">
         {formError && <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm text-destructive">{formError}</p>}
         <div className="grid gap-4 sm:grid-cols-2">
@@ -251,6 +283,7 @@ export default function ApprovalWorkflowsPage() {
         </div>
         <div className="space-y-3">
           <p className="text-sm font-medium">Steps (executed in order)</p>
+          {editingWorkflow && timeoutNotice && <p role="status">{timeoutNotice}</p>}
           {steps.map((step, index) => <div key={index} className="space-y-3 rounded-md border p-3">
             <div className="flex items-center justify-between">
               <p className="text-sm font-medium">Step {index + 1}</p>
@@ -265,7 +298,7 @@ export default function ApprovalWorkflowsPage() {
               <div className="space-y-2"><Label>Approver role</Label><select className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm" required value={step.approverRoleId} onChange={(event) => setSteps(steps.map((current, position) => position === index ? { ...current, approverRoleId: event.target.value } : current))} disabled={saving}><option value="">Select role</option>{roles.map((role) => <option key={role.id} value={role.id}>{role.displayName}</option>)}</select></div>
               <div className="space-y-2"><Label>Min quantity</Label><Input type="number" min={0} value={step.minQuantity} onChange={(event) => setSteps(steps.map((current, position) => position === index ? { ...current, minQuantity: event.target.value } : current))} disabled={saving} /></div>
               <div className="space-y-2"><Label>Max quantity</Label><Input type="number" min={0} placeholder="No limit" value={step.maxQuantity} onChange={(event) => setSteps(steps.map((current, position) => position === index ? { ...current, maxQuantity: event.target.value } : current))} disabled={saving} /></div>
-              <div className="space-y-2"><Label>Timeout (hours)</Label><Input type="number" min={1} value={step.timeoutHours} onChange={(event) => setSteps(steps.map((current, position) => position === index ? { ...current, timeoutHours: event.target.value } : current))} disabled={saving} /></div>
+              <div className="space-y-2"><Label htmlFor={`timeout-${index}`}>Timeout (hours)</Label><Input id={`timeout-${index}`} type="number" min={1} max={720} value={step.timeoutHours} onChange={(event) => setSteps(steps.map((current, position) => position === index ? { ...current, timeoutHours: event.target.value } : current))} disabled={saving} />{step.id && user?.roles.includes("SUPER_ADMIN") && <label className="flex items-center gap-2 text-sm"><input type="checkbox" disabled={saving} checked={Boolean(step.includeOpen)} onChange={event => setSteps(steps.map((item, position) => position === index ? { ...item, includeOpen: event.target.checked } : item))} />Apply to existing open approvals for this step</label>}{step.id && <Button type="button" size="sm" variant="outline" disabled={saving || !step.includeOpen && step.timeoutHours === String(editingWorkflow?.steps.find(item => item.id === step.id)?.timeoutHours ?? "")} onClick={() => void saveTimeout(step)}>Save timeout only</Button>}</div>
             </div>
             <div className="flex flex-wrap gap-4 text-sm">
               <label className="flex items-center gap-2"><input type="checkbox" checked={step.allowPartialApproval} onChange={(event) => setSteps(steps.map((current, position) => position === index ? { ...current, allowPartialApproval: event.target.checked } : current))} />Allow partial approval</label>

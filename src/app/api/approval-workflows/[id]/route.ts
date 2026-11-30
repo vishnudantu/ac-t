@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { z } from 'zod'
 import { prisma } from '@/lib/prisma'
 import { hasPermission, hasRole } from '@/lib/auth'
-import { withApiHandler } from '@/lib/api'
+import { ApiError, withApiHandler } from '@/lib/api'
 import { renumberWorkflowSteps, workflowStepsSchema, type WorkflowStepsInput } from '@/lib/validation'
 
 interface Context { params: Promise<{ id: string }> }
@@ -58,7 +58,43 @@ export const PATCH = withApiHandler<Context>(async (request, session, context) =
   if (!context) return NextResponse.json({ error: 'Workflow ID required' }, { status: 400 })
   if (!hasPermission(session.permissions, 'approvals:configure')) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   const id = idSchema.parse((await context.params).id)
-  const data = workflowUpdateSchema.parse(await request.json())
+  const body = await request.json()
+  if (body && typeof body === 'object' && 'timeout' in body) {
+    const hours = z.number().int().min(1).max(720).nullable()
+    const { timeout } = z.object({ timeout: z.object({
+      stepId: idSchema, previousHours: hours, hours, includeOpen: z.boolean().optional(),
+    }).strict() }).strict().parse(body)
+    if (timeout.includeOpen && !hasRole(session.roles, 'SUPER_ADMIN')) {
+      throw new ApiError(403, 'Only a Super Administrator can reschedule existing approvals.')
+    }
+    const rescheduled = await prisma.$transaction(async tx => {
+      const changed = await tx.approvalStepDefinition.updateMany({
+        where: { id: timeout.stepId, workflowId: id, timeoutHours: timeout.previousHours },
+        data: { timeoutHours: timeout.hours },
+      })
+      if (!changed.count) throw new ApiError(409, 'This step changed. Reopen the workflow before saving.')
+      const count = timeout.includeOpen ? await tx.$executeRaw`
+        UPDATE "ApprovalStep" AS step
+        SET "deadlineAt" = COALESCE(step."startedAt", req."submittedAt", step."createdAt")
+              + ${timeout.hours}::integer * INTERVAL '1 hour',
+            "updatedAt" = CURRENT_TIMESTAMP
+        FROM "Request" AS req
+        WHERE step."requestId" = req.id AND step."workflowId" = ${id}
+          AND step."stepDefinitionId" = ${timeout.stepId}
+          AND step.status IN ('PENDING', 'IN_PROGRESS') AND step."completedAt" IS NULL
+          AND req.status IN ('SUBMITTED', 'UNDER_REVIEW')
+      ` : 0
+      await tx.auditEvent.create({ data: {
+        entityType: 'APPROVAL_WORKFLOW', entityId: id, action: 'UPDATE', userId: session.userId,
+        oldValues: JSON.stringify({ stepId: timeout.stepId, timeoutHours: timeout.previousHours }),
+        newValues: JSON.stringify({ stepId: timeout.stepId, timeoutHours: timeout.hours, includeOpen: Boolean(timeout.includeOpen), rescheduled: count }),
+        changedFields: ['timeoutHours'],
+      } })
+      return count
+    })
+    return NextResponse.json({ success: true, rescheduled })
+  }
+  const data = workflowUpdateSchema.parse(body)
   const current = await prisma.approvalWorkflow.findUnique({
     where: { id },
     select: {
