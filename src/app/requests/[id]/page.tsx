@@ -68,6 +68,17 @@ export default function RequestDetailPage() {
     return () => controller.abort()
   }, [canRead, requestId, sessionLoading])
 
+  async function submitDraft() {
+    setEditSaving(true)
+    try {
+      const result = await fetch(`/api/requests/${encodeURIComponent(requestId)}/submit`, { method: 'POST' })
+      if (!result.ok) throw new Error(apiError(await result.json(), 'Unable to submit draft'))
+      window.location.reload()
+    } catch (cause) {
+      toast({ title: 'Unable to submit draft', description: errorMessage(cause), variant: 'destructive' })
+    } finally { setEditSaving(false) }
+  }
+
   function openEdit() {
     if (!request) return
     setEditForm({
@@ -122,7 +133,7 @@ export default function RequestDetailPage() {
 
   return (
     <MainLayout><div className="mx-auto max-w-6xl space-y-6">
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between"><div><Button variant="ghost" size="sm" asChild><Link href="/requests"><ArrowLeft className="mr-2 h-4 w-4" />Back to requests</Link></Button><h1 className="mt-2 text-3xl font-bold tracking-tight">{request ? request.requestNumber : "Request details"}</h1>{request && <p className="text-muted-foreground">Created {formatDateTime(request.createdAt)} by {request.createdBy.fullName}</p>}</div>{request && <div className="flex flex-wrap items-center gap-2"><Badge className={getStatusColor(request.status)}>{formatStatus(request.status)}</Badge><Badge className={getPriorityColor(request.priority)}>{formatStatus(request.priority)}</Badge>{canWrite && ["DRAFT", "SUBMITTED", "UNDER_REVIEW", "PARTIALLY_APPROVED"].includes(request.status) && <Button size="sm" variant="outline" onClick={openEdit}>Edit request</Button>}</div>}</div>
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between"><div><Button variant="ghost" size="sm" asChild><Link href="/requests"><ArrowLeft className="mr-2 h-4 w-4" />Back to requests</Link></Button><h1 className="mt-2 text-3xl font-bold tracking-tight">{request ? request.requestNumber : "Request details"}</h1>{request && <p className="text-muted-foreground">Created {formatDateTime(request.createdAt)} by {request.createdBy.fullName}</p>}</div>{request && <div className="flex flex-wrap items-center gap-2"><Badge className={getStatusColor(request.status)}>{formatStatus(request.status)}</Badge><Badge className={getPriorityColor(request.priority)}>{formatStatus(request.priority)}</Badge>{request.status === "DRAFT" && (canWrite || user?.roles.includes("TICKET_ALLOCATION_OFFICER")) && <Button size="sm" disabled={editSaving} onClick={submitDraft}>Submit for approval</Button>}{canWrite && ["DRAFT", "SUBMITTED", "UNDER_REVIEW", "PARTIALLY_APPROVED"].includes(request.status) && <Button size="sm" variant="outline" onClick={openEdit}>Edit request</Button>}</div>}</div>
       {!sessionLoading && !canRead ? <Alert variant="destructive"><AlertCircle className="h-4 w-4" /><AlertTitle>Access unavailable</AlertTitle><AlertDescription>Your account does not have permission to view requests.</AlertDescription></Alert> : loading ? <div className="flex h-64 items-center justify-center" role="status"><div className="h-8 w-8 animate-spin rounded-full border-b-2 border-primary" /><span className="sr-only">Loading request details</span></div> : error || !request ? <Alert variant="destructive"><AlertCircle className="h-4 w-4" /><AlertTitle>Could not display request</AlertTitle><AlertDescription>{error || "Request not found"}</AlertDescription></Alert> : <>
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4"><Metric label="Requested" value={request.totalRequested} /><Metric label="Approved" value={request.totalApproved} /><Metric label="Allocated" value={request.totalAllocated} /><Metric label="Issued" value={request.totalIssued} /></div>
         <div className="grid gap-6 lg:grid-cols-2">

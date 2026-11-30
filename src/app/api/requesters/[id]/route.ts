@@ -24,9 +24,14 @@ const requesterUpdateSchema = z.object({
 
 export const PATCH = withApiHandler<Context>(async (request, session, context) => {
   if (!context) return NextResponse.json({ error: 'Requester ID required' }, { status: 400 })
-  if (!hasPermission(session.permissions, 'requests:write')) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  const canEdit = hasPermission(session.permissions, 'requests:write')
+  const officer = hasRole(session.roles, 'TICKET_ALLOCATION_OFFICER')
+  if (!canEdit && !officer) return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
   const id = z.string().min(1).max(200).parse((await context.params).id)
   const input = requesterUpdateSchema.parse(await request.json())
+  if (!canEdit && (Object.keys(input).length !== 1 || input.isActive !== true)) {
+    return NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+  }
   const current = await prisma.requester.findUnique({ where: { id } })
   if (!current) return NextResponse.json({ error: 'Requester not found' }, { status: 404 })
   try {

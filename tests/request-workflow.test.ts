@@ -3,8 +3,8 @@ import type { SessionPayload } from '../src/lib/auth-core'
 
 const prismaMock = {
   match: { findUnique: jest.fn() },
-  requester: { findUnique: jest.fn() },
-  request: { findUnique: jest.fn(), update: jest.fn(), delete: jest.fn(), create: jest.fn(), findMany: jest.fn() },
+  requester: { update: jest.fn(), findUnique: jest.fn() },
+  request: { updateMany: jest.fn(), findUnique: jest.fn(), update: jest.fn(), delete: jest.fn(), create: jest.fn(), findMany: jest.fn() },
   requestItem: { deleteMany: jest.fn(), createMany: jest.fn(), updateMany: jest.fn() },
   allocation: { count: jest.fn() },
   ticketCategory: { findMany: jest.fn() },
@@ -24,6 +24,8 @@ jest.mock('../src/lib/auth', () => ({
   getSession: getSessionMock,
 }))
 
+import { POST as submitDraft } from '../src/app/api/requests/[id]/submit/route'
+import { PATCH as activate } from '../src/app/api/requesters/[id]/route'
 import { POST as createRequest } from '../src/app/api/requests/route'
 import { PATCH as patchRequest, DELETE as deleteRequest } from '../src/app/api/requests/[id]/route'
 import { ensureApprovalWorkflow } from '../src/lib/approval-workflow'
@@ -162,5 +164,34 @@ describe('request detail route', () => {
     const response = await GET(new NextRequest('http://localhost/api/requests/missing'), context('missing'))
     expect(response.status).toBe(404)
     await expect(response.json()).resolves.toHaveProperty('error')
+  })
+})
+
+describe('allocation officer status actions', () => {
+  beforeEach(() => {
+    getSessionMock.mockResolvedValue({ ...officer, roles: ['TICKET_ALLOCATION_OFFICER'], permissions: ['requests:read'] })
+    prismaMock.request.findUnique.mockResolvedValue({ ...validBody, status: 'DRAFT', version: 3 })
+    prismaMock.request.updateMany.mockResolvedValue({ count: 1 })
+    prismaMock.requester.update.mockResolvedValue({ isActive: true })
+  })
+  it('submits the existing draft into the approval workflow', async () => {
+    expect((await submitDraft(request('/'), context('draft-1'))).status).toBe(200)
+    expect(prismaMock.request.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 'draft-1', status: 'DRAFT', version: 3 } }))
+    expect(prismaMock.approvalStep.createMany).toHaveBeenCalledWith({ data: [expect.objectContaining({ requestId: 'draft-1', status: 'IN_PROGRESS' })] })
+  })
+  it('rejects a concurrent submission before creating any steps', async () => {
+    prismaMock.request.updateMany.mockResolvedValue({ count: 0 })
+    expect((await submitDraft(request('/'), context('draft-1'))).status).toBe(409)
+    expect(prismaMock.approvalStep.createMany).not.toHaveBeenCalled()
+  })
+  it('permits activation alone and rejects unrelated edits by an allocation officer', async () => {
+    expect((await activate(request('/', { isActive: true }), context('person-1'))).status).toBe(200)
+    expect((await activate(request('/', { isActive: true, isVerified: true }), context('person-1'))).status).toBe(403)
+    expect((await activate(request('/', { isActive: false }), context('person-1'))).status).toBe(403)
+  })
+  it('rejects both actions for a read-only viewer', async () => {
+    getSessionMock.mockResolvedValue({ ...officer, roles: [], permissions: ['requests:read'] })
+    expect((await submitDraft(request('/'), context('draft-1'))).status).toBe(403)
+    expect((await activate(request('/', { isActive: true }), context('person-1'))).status).toBe(403)
   })
 })
