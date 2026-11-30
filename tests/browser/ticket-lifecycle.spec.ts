@@ -11,7 +11,7 @@ let officerId: string
 
 test.beforeAll(async () => {
   const permissions = [
-    'matches:read', 'requests:read', 'requests:write', 'approvals:read', 'approvals:decide',
+    'matches:read', 'requests:read', 'requests:write', 'approvals:read', 'approvals:decide', 'approvals:configure',
     'allocations:read', 'allocations:confirm', 'distribution:read', 'distribution:issue',
     'inventory:read', 'quotas:read', 'quotas:write', 'reports:read', 'reports:export', 'users:read', 'users:write', 'users:assign_roles',
   ]
@@ -592,4 +592,64 @@ test('Ticket Allocation Officer activates a requester and submits an existing dr
   expect(result.approvalSteps).toHaveLength(1)
   expect(result.approvalSteps[0]).toMatchObject({ status: 'IN_PROGRESS', assignedToId: officerId })
   expect(await prisma.auditEvent.count({ where: { userId: officer.id, entityId: { in: [draft.id, fixture.requester.id] } } })).toBe(2)
+})
+
+test('workflow timeouts preserve deadlines unless a super administrator applies 460 hours to open approvals', async ({ page, browser }) => {
+  test.setTimeout(240_000)
+  const fixture = await createFixture()
+  const definition = await prisma.approvalStepDefinition.findFirstOrThrow({ where: { workflow: { matchId: fixture.match.id } } })
+  await prisma.approvalStepDefinition.update({ where: { id: definition.id }, data: { timeoutHours: 48 } })
+  async function newStep(hours: number) {
+    const requester = await prisma.requester.create({ data: { fullName: 'Timeout tester ' + randomUUID(), mobileNumber: '+919000000001',
+      requesterCategory: 'OTHER', organisation: { create: { name: randomUUID(), category: 'OTHER' } } } })
+    const request = await submitRequest(page, { ...fixture, requester })
+    const step = await prisma.approvalStep.findFirstOrThrow({ where: { requestId: request.id } })
+    expect(Math.abs(step.deadlineAt!.getTime() - step.startedAt!.getTime() - hours * 3600000)).toBeLessThan(1000)
+    return step
+  }
+  async function editor(tab: Page) {
+    await tab.goto('/admin/workflows')
+    await tab.getByLabel('Match', { exact: true }).selectOption(fixture.match.id)
+    await tab.getByRole('button', { name: 'Edit workflow Test workflow' }).click()
+    return tab.getByRole('dialog', { name: 'Edit approval workflow' })
+  }
+  const old = await newStep(48)
+  const completed = await newStep(48)
+  await prisma.approvalStep.update({ where: { id: completed.id }, data: { status: 'APPROVED', completedAt: new Date() } })
+  const dialog = await editor(page)
+  await expect(dialog.getByLabel('Apply to existing open approvals for this step')).toHaveCount(0)
+  const denied = await page.request.patch('/api/approval-workflows/' + definition.workflowId, { data: {
+    timeout: { stepId: definition.id, previousHours: 48, hours: 460, includeOpen: true },
+  } })
+  expect(denied.status()).toBe(403)
+  await dialog.getByLabel('Timeout (hours)').fill('24')
+  await dialog.getByRole('button', { name: 'Save timeout only' }).click()
+  await expect(dialog.getByText('Timeout saved for newly submitted requests.', { exact: true }).first()).toBeVisible()
+  const middle = await newStep(24)
+  const read = (id: string) => prisma.approvalStep.findUniqueOrThrow({ where: { id } })
+  expect((await read(old.id)).deadlineAt).toEqual(old.deadlineAt)
+
+  const role = await prisma.role.create({ data: { name: 'SUPER_ADMIN', displayName: 'Test super administrator',
+    permissions: { create: ['approvals:read', 'approvals:configure', 'matches:read'].map(key => ({ permission: { connect: { key } } })) } } })
+  const admin = await prisma.user.create({ data: { fullName: 'Timeout administrator', email: 'timeout-admin@example.test',
+    passwordHash: await bcrypt.hash(password, 10), roleAssignments: { create: { roleId: role.id, scope: 'GLOBAL' } } } })
+  const adminContext = await browser.newContext({ baseURL: new URL(page.url()).origin })
+  try {
+    const adminPage = await adminContext.newPage()
+    await adminPage.goto('/login')
+    await adminPage.getByLabel('Email').fill(admin.email)
+    await adminPage.getByLabel('Password', { exact: true }).fill(password)
+    await adminPage.getByRole('button', { name: 'Sign in' }).click()
+    await expect(adminPage).toHaveURL(/\/dashboard/)
+    const form = await editor(adminPage)
+    await form.getByLabel('Timeout (hours)').fill('460')
+    await form.getByLabel('Apply to existing open approvals for this step').check()
+    await form.getByRole('button', { name: 'Save timeout only' }).click()
+    await expect(adminPage.getByText('2 open approval steps updated.', { exact: true }).first()).toBeVisible()
+    for (const step of [old, middle]) {
+      expect((await read(step.id)).deadlineAt!.getTime()).toBe(step.startedAt!.getTime() + 460 * 3600000)
+    }
+    expect((await read(completed.id)).deadlineAt).toEqual(completed.deadlineAt)
+    await newStep(460)
+  } finally { await adminContext.close() }
 })

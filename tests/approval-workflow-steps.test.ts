@@ -8,7 +8,7 @@ const prismaMock = {
     updateMany: jest.fn(),
   },
   approvalStep: { count: jest.fn() },
-  approvalStepDefinition: { deleteMany: jest.fn() },
+  approvalStepDefinition: { updateMany: jest.fn(), deleteMany: jest.fn() },
   role: { findMany: jest.fn() },
   auditEvent: { create: jest.fn() },
   $transaction: jest.fn(),
@@ -162,4 +162,16 @@ describe('approval workflow step editing', () => {
     expect(response.status).toBe(403)
     expect(prismaMock.approvalWorkflow.findUnique).not.toHaveBeenCalled()
   })
+})
+
+it('updates a live definition timeout without replacing steps and audits the change', async () => {
+  prismaMock.approvalStep.count.mockResolvedValue(2)
+  prismaMock.approvalStepDefinition.updateMany.mockResolvedValue({ count: 1 })
+  const response = await patchWorkflow(request({ timeout: { stepId: 'step-1', previousHours: 48, hours: 24 } }), context())
+  expect(response.status).toBe(200)
+  expect(prismaMock.approvalStepDefinition.updateMany).toHaveBeenCalledWith({
+    where: { id: 'step-1', workflowId: 'wf-1', timeoutHours: 48 }, data: { timeoutHours: 24 },
+  })
+  expect(prismaMock.approvalStepDefinition.deleteMany).not.toHaveBeenCalled()
+  expect(prismaMock.auditEvent.create).toHaveBeenCalled()
 })
